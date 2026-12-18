@@ -10,4 +10,4 @@ We wrote the game in C++ using Code::Blocks and compiled it with GCC. SDL handle
 
 ## What changed in the port
 
-The game now runs on Godot 4.5.1, with the game logic written in GDScript. The dice, coins and candle came from the vertex arrays in the original C++ code. The port keeps the original rules, textures and music.
+The game now runs on Godot 4.5.1, with the game logic written in GDScript. The dice, coins and candle came from the vertex arrays in the original C++ code. The port keeps the original rules, textures and music. Jolt handles the physics now, and invisible rails keep the dice from flying out of view.

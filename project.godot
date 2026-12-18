@@ -23,6 +23,11 @@ window/size/mode=3
 window/stretch/mode="canvas_items"
 
 [physics]
+3d/physics_engine="Jolt Physics"
+jolt_physics_3d/simulation/velocity_steps=24
+jolt_physics_3d/simulation/position_steps=6
+jolt_physics_3d/simulation/sleep_velocity_threshold=0.15
+common/physics_ticks_per_second=120
 
 3d/default_gravity=9.78
 
@@ -30,3 +35,4 @@ window/stretch/mode="canvas_items"
 
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
+textures/vram_compression/import_etc2_astc=true

@@ -26,17 +26,23 @@ var result_combos = [0,0]
 var rolling_who = -1
 var rolling_indices: Array = []
 var dice_shape: Shape3D
+var hand_material = ShaderMaterial.new()
 var config = ConfigFile.new()
+const GRAVITY_SCALE = 2.5
+const COIN_SIZE = 1.45
+var next_drop = 0.0
+
+@onready var coin_shape = make_coin_shape()
+
 func _ready():
+	hand_material.shader = preload("res://scripts/hand_face.gdshader")
 	for key in ["dice","coin"]:
 		meshes[key] = load("res://models/"+key+".obj")
 	materials.dice = material("cube_texture_1.png")
 	materials.coin = material("coin_texture_1.png")
-	dice_shape = meshes.dice.create_convex_shape(true,false)
-	if dice_shape == null:
-		var fallback = BoxShape3D.new()
-		fallback.size = Vector3.ONE
-		dice_shape = fallback
+	dice_shape = BoxShape3D.new()
+	dice_shape.margin = 0.08
+	add_bounds()
 	get_window().title = ProjectSettings.get_setting("application/config/name")
 	camera = $Camera3D
 	flame = $Flame
@@ -121,6 +127,7 @@ func menu():
 	rolling_indices.clear()
 	clear_bodies(dice)
 	clear_bodies(coins)
+	next_drop = clock
 	refresh()
 func new_game():
 	generation += 1
@@ -130,35 +137,87 @@ func new_game():
 func next_round():
 	clear_bodies(dice)
 	clear_bodies(coins)
+	next_drop = clock
 	hands = [[],[]]
 	selected.clear()
 	state = "bet"
 	refresh()
-func make_body(kind: String, pos: Vector3) -> RigidBody3D:
+func add_bounds():
+	# The table is the floor. Keep even airborne dice inside the camera frame.
+	var walls = StaticBody3D.new()
+	add_child(walls)
+	for side in [-1, 1]:
+		add_wall(walls, Vector3(-2.5+6*side,3,3), Vector3(1,8,16))
+		add_wall(walls, Vector3(-2.5,3,3+7.5*side), Vector3(13,8,1))
+	# Coins enter from above the dice ceiling.
+	var ceiling = StaticBody3D.new()
+	ceiling.collision_layer = 2
+	ceiling.collision_mask = 0
+	add_child(ceiling)
+	add_wall(ceiling, Vector3(-2.5,6.5,3), Vector3(13,1,16))
+
+func add_wall(walls: StaticBody3D, center: Vector3, dimensions: Vector3):
+	var shape = BoxShape3D.new()
+	shape.size = dimensions
+	var c = CollisionShape3D.new()
+	c.shape = shape
+	c.position = center
+	walls.add_child(c)
+
+func make_die(pos: Vector3) -> RigidBody3D:
 	var b = RigidBody3D.new()
-	b.mass = 2.0 if kind == "dice" else 3.0
+	b.gravity_scale = GRAVITY_SCALE
+	b.collision_mask = 3
+	b.mass = 0.01
 	b.physics_material_override = PhysicsMaterial.new()
-	b.physics_material_override.friction = 0.65 if kind == "dice" else 0.45
-	b.physics_material_override.bounce = 0.3 if kind == "dice" else 0.15
-	b.angular_damp = 0.65
+	b.physics_material_override.friction = 0.65
+	b.physics_material_override.bounce = 0.22
+	b.angular_damp = 1.6
 	b.linear_damp = 0.15
 	b.continuous_cd = true
-	add_child(b)
 	b.position = pos
-	if kind == "dice":
-		collision(b,dice_shape)
-		visual(b,meshes.dice,materials.dice)
-	else:
-		var shape = CylinderShape3D.new()
-		shape.radius = 1.0
-		shape.height = 0.2
-		collision(b,shape)
-		visual(b,meshes.coin,materials.coin,Vector3.ONE*2)
+	add_child(b)
+	collision(b,dice_shape)
+	visual(b,meshes.dice,materials.dice)
 	return b
+
+func make_coin_shape() -> ConvexPolygonShape3D:
+	# Flat faces give resting coins stable contact points in a pile.
+	var shape = ConvexPolygonShape3D.new()
+	var points = PackedVector3Array()
+	for i in range(16):
+		var angle = TAU*i/16
+		for y in [-0.05,0.05]:
+			points.append(Vector3(cos(angle)*0.5,y,sin(angle)*0.5)*COIN_SIZE)
+	shape.points = points
+	shape.margin = 0.005
+	return shape
+
 func add_coin():
-	var b = make_body("coin",Vector3(randf_range(-7,-5),4+coins.size()*0.22,randf_range(-3,-1)))
-	b.rotation = Vector3(randf_range(-0.3,0.3),randf()*TAU,randf_range(-0.3,0.3))
-	coins.append(b)
+	# Space out simultaneous bets so coins never spawn inside one another.
+	var coin = RigidBody3D.new()
+	coin.mass = 0.007
+	coin.linear_damp = 1.2
+	coin.angular_damp = 3.0
+	coin.continuous_cd = true
+	coin.physics_material_override = PhysicsMaterial.new()
+	coin.physics_material_override.friction = 0.7
+	coin.physics_material_override.bounce = 0.16
+	coin.position = Vector3(randf_range(-7,-5),4+coins.size()*0.22,randf_range(-3,-1))
+	coin.rotation = Vector3(randf_range(-0.3,0.3),randf()*TAU,randf_range(-0.3,0.3))
+	coin.gravity_scale = 0.0
+	add_child(coin)
+	coins.append(coin)
+	var delay = maxf(0,next_drop-clock)
+	next_drop = clock+delay+0.12
+	if delay > 0:
+		await get_tree().create_timer(delay).timeout
+		if not is_instance_valid(coin) or coin.is_queued_for_deletion(): return
+	collision(coin,coin_shape)
+	visual(coin,meshes.coin,materials.coin,Vector3.ONE*COIN_SIZE)
+	coin.gravity_scale = GRAVITY_SCALE
+	coin.sleeping = false
+
 func pay(who: int, amount: int):
 	money[who] -= amount
 	bets[who] += amount
@@ -198,21 +257,25 @@ func roll(who: int, indices: Array, token: int):
 		rolling_indices.clear()
 		return
 	for i in range(indices.size()):
-		var b = make_body("dice",Vector3(randf_range(0,2),4+i*1.6,randf_range(0,2)))
+		# Release the dice together, with a slight spread across the table.
+		var row = floori(i/3.0)
+		var lane = i%3 - (mini(3,indices.size()-3*row)-1)*0.5
+		var b = make_die(Vector3(0.1+1.85*row,4.0+0.2*i,3+lane*1.9))
 		b.rotation = Vector3(randf()*TAU,randf()*TAU,randf()*TAU)
-		b.linear_velocity = Vector3(randf_range(-0.5,0.5),0,randf_range(0,3))
-		b.angular_velocity = Vector3(randf_range(-7,7),randf_range(-7,7),randf_range(-7,7))
+		b.linear_velocity = Vector3(randf_range(-8,-6),randf_range(0,1),lane*2+randf_range(-2,2))
+		var axis = Vector3(randf_range(-1,1),randf_range(-1,1),randf_range(-1,1)).normalized()
+		b.angular_velocity = axis*randf_range(6,11)
 		dice.append(b)
 	var elapsed = 0.0
 	var still = 0.0
-	while elapsed<12.0 and still<0.55:
+	while elapsed<12.0 and still<0.25:
 		await get_tree().create_timer(0.1).timeout
 		if token != generation: return
 		elapsed += 0.1
 		var quiet = true
 		for b in dice:
 			if b.linear_velocity.length()>0.12 or b.angular_velocity.length()>0.15: quiet = false
-		still = still+0.1 if quiet and elapsed>1.0 else 0.0
+		still = still+0.1 if quiet and elapsed>0.4 else 0.0
 	if token != generation: return
 	if hands[who].is_empty(): hands[who] = [0,0,0,0,0]
 	for i in range(indices.size()): hands[who][indices[i]] = top_value(dice[i])
@@ -262,6 +325,7 @@ func finish():
 	else: money[winner]+=bets[0]+bets[1]
 	bets = [0,0]
 	clear_bodies(coins)
+	next_drop = clock
 	result_index = 0 if winner==-1 else (1 if winner==0 else 2)
 	result_combos = [a.x,b.x]
 	state = "result"
@@ -291,20 +355,45 @@ func image_button(file: String, p: Vector2, s: Vector2, action: Callable, locked
 	ui.add_child(t)
 	return t
 func bitmap_label(file: String, p: Vector2, s: Vector2):
-	var t = picture("labels/"+file+".png",p,s)
+	var origin = p.round()
+	var t = picture("labels/"+file+".png",origin,(p+s).round()-origin)
 	t.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	return t
 func menu_button(index: int,p: Vector2,s: Vector2,action: Callable):
 	var file = "labels/"+lang+"_menu"+str(index)
 	var b = image_button(file+".png",p,s,action,false,file+"_hover.png")
 	b.stretch_mode = TextureButton.STRETCH_KEEP_ASPECT_CENTERED
+# Horizontal centers of the five openings in the 256 x 64 frame.
+const SLOT_X = [28.6, 78.5, 128.3, 178.2, 227.9]
+# Face centers on the two 256 x 256 dice atlases, ordered by value.
+const PIP_CENTERS = [
+	Vector2(118,30), Vector2(119.5,82), Vector2(204.5,211.5),
+	Vector2(52,212), Vector2(124,210.5), Vector2(122,148)
+]
+
+func hand_button(file: String, value: int, index: int, panel: Rect2, locked: bool):
+	var center = panel.position + panel.size * Vector2(SLOT_X[index]/256.0,0.5)
+	# Extend under the frame by one logical pixel to avoid seams.
+	var side = roundf(panel.size.y*0.75)+2
+	var size = Vector2.ONE*side
+	var button = image_button(file,center-size*0.5,size,swap.bind(index),locked)
+	# The source pips are about 10 x 7.5 pixels. Use the same crop for every
+	# face so the pips become round and keep their size when the value changes.
+	var face = AtlasTexture.new()
+	face.atlas = button.texture_normal
+	var crop = Vector2(72,54)
+	face.region = Rect2(PIP_CENTERS[value-1]-crop*0.5,crop)
+	button.texture_normal = face
+	button.material = hand_material
+	button.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+
 func refresh():
 	if not is_instance_valid(ui): return
 	for child in ui.get_children():
 		ui.remove_child(child)
 		child.queue_free()
 	var v = get_viewport().get_visible_rect().size
-	var k = v.y/480.0
+	var k = minf(v.y/480.0,v.x/768.0)
 	if state == "menu":
 		menu_button(0,Vector2(v.x/2-150*k,70*k),Vector2(300,65)*k,new_game)
 		menu_button(1,Vector2(v.x/2-150*k,145*k),Vector2(300,65)*k,func(): get_tree().quit())
@@ -316,17 +405,18 @@ func refresh():
 		return
 	for who in range(2):
 		var y = v.y-96*k if who==0 else 0.0
-		picture("box_texture_1.png",Vector2(0,y),Vector2(432,96)*k)
+		var panel = Rect2(Vector2(0,y),Vector2(432,96)*k)
+		picture("box_texture_1.png",panel.position,panel.size)
 		for i in range(hands[who].size()):
-			var prefix = "selected_" if who==0 and i in selected and state=="swap" else "face_"
-			var file = prefix+str(hands[who][i])+".png"
+			var marked = who==0 and i in selected and state=="swap"
+			var file = "cube_texture_lock_1.png" if marked else "cube_texture_1.png"
 			if hands[who][i]>0 and not (who == rolling_who and i in rolling_indices):
-				image_button(file,Vector2((12+i*84)*k,y+12*k),Vector2(72,72)*k,swap.bind(i),who!=0 or state!="swap")
-		picture("frame_texture_1.png",Vector2(0,y),Vector2(432,96)*k)
+				hand_button(file,hands[who][i],i,panel,who!=0 or state!="swap")
+		picture("frame_texture_1.png",panel.position,panel.size)
 		picture("coin_texture_1.png",Vector2(440*k,y+8*k),Vector2(32,32)*k)
 		picture("rate.png",Vector2(436*k,y+46*k),Vector2(40,40)*k)
-		bitmap_label("count"+str(money[who]),Vector2(474*k,y+9*k),Vector2(58,25)*k)
-		bitmap_label("count"+str(bets[who]),Vector2(474*k,y+54*k),Vector2(58,25)*k)
+		bitmap_label("count"+str(money[who]),Vector2(474*k,y+11.5*k),Vector2(58,25)*k)
+		bitmap_label("count"+str(bets[who]),Vector2(474*k,y+53.5*k),Vector2(58,25)*k)
 	image_button("button_exit_1.png",Vector2(v.x-96*k,0),Vector2(96,96)*k,menu,false,"button_exit_active_1.png")
 	image_button("button_rate_1.png",Vector2(v.x-224*k,v.y-96*k),Vector2(96,96)*k,bet,state!="bet","button_rate_active_1.png","button_rate_lock_1.png")
 	image_button("button_throw_1.png",Vector2(v.x-128*k,v.y-128*k),Vector2(128,128)*k,throw_pressed,state not in ["bet","swap"],"button_throw_active_1.png","button_throw_lock_1.png")
@@ -336,8 +426,8 @@ func refresh():
 		image_button("final_texture_1.png",p,s,throw_pressed)
 		bitmap_label(lang+"_result"+str(result_index),p+Vector2(s.x*0.19,s.y*0.24),Vector2(s.x*0.62,s.y*0.16))
 		bitmap_label(lang+"_combo"+str(result_combos[0]),p+Vector2(s.x*0.2,s.y*0.41),Vector2(s.x*0.6,s.y*0.065))
-		bitmap_label("vs",p+Vector2(s.x*0.4,s.y*0.47),Vector2(s.x*0.2,s.y*0.055))
-		bitmap_label(lang+"_combo"+str(result_combos[1]),p+Vector2(s.x*0.2,s.y*0.525),Vector2(s.x*0.6,s.y*0.065))
+		bitmap_label("vs",p+Vector2(s.x*0.4,s.y*0.48),Vector2(s.x*0.2,s.y*0.055))
+		bitmap_label(lang+"_combo"+str(result_combos[1]),p+Vector2(s.x*0.2,s.y*0.54),Vector2(s.x*0.6,s.y*0.065))
 		if money[0]==0 or money[1]==0:
 			var index = 0 if money[0]==0 else 1
 			for j in range(2):
