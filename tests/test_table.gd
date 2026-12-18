@@ -7,6 +7,31 @@ func run():
 	var game = load("res://Main.tscn").instantiate()
 	root.add_child(game)
 	game.music.stop()
+	game.set_classic(false)
+	game.refresh()
+	await process_frame
+	var fire = game.get_node("Flame/Fire")
+	var candle = game.get_node("Candle/MeshInstance3D")
+	if not game.candle_light.shadow_enabled or not (game.candle_light.shadow_caster_mask & candle.layers) or candle.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF:
+		return fail("Candle must cast its own shadow")
+	for lit in [false,true]:
+		var click = InputEventMouseButton.new()
+		click.button_index = MOUSE_BUTTON_LEFT
+		click.pressed = true
+		click.position = game.camera.unproject_position(game.flame.position)
+		game._unhandled_input(click)
+		await process_frame
+		if fire.emitting != lit or game.flame.visible != lit or game.candle_light.visible != lit:
+			return fail("Flame and light out of sync")
+		if game.die_faces.candle_light.visible != lit:
+			return fail("Hand lighting out of sync")
+		if (game.wax.get_shader_parameter("heat") > 0.0) != lit:
+			return fail("Wax glow out of sync")
+		if not lit:
+			game.set_classic(true)
+			if game.candle_light.visible or game.flame.visible:
+				return fail("Style switch relit the candle")
+			game.set_classic(false)
 	game.new_game()
 	seed(42)
 	for i in range(30):
@@ -14,6 +39,11 @@ func run():
 		var spawn = game.coins.back().position
 		if spawn.x < -7 or spawn.x > -5 or spawn.z < -3 or spawn.z > -1 or not is_equal_approx(spawn.y,4+i*0.22):
 			return fail("Unexpected coin spawn")
+	game.set_classic(true)
+	await create_timer(0.3).timeout
+	if not game.coins[1].get_node("Surface").material_override is StandardMaterial3D:
+		return fail("Delayed coin did not use classic material")
+	game.set_classic(false)
 	for i in range(420):
 		await process_frame
 	for coin in game.coins:
@@ -29,6 +59,19 @@ func run():
 				return fail("Unexpected release height")
 			if die.angular_velocity.length() > 11.01 or die.linear_velocity.length() > 9.1:
 				return fail("Excessive launch speed")
+		if i == 0:
+			var die = game.dice[0]
+			var speed = die.linear_velocity
+			game.set_classic(true)
+			game.refresh()
+			if game.rolling_who != 0 or die != game.dice[0] or speed != die.linear_velocity:
+				return fail("Style switch interrupted throw")
+			if die.get_node("Contact").visible or die.get_node("Surface").material_override != game.classic_materials.dice:
+				return fail("In-flight die did not switch to classic graphics")
+			game.set_classic(false)
+			game.refresh()
+			if not die.get_node("Contact").visible or die.get_node("Surface").material_override != game.materials.dice:
+				return fail("Modern die material not restored")
 		var ticks = 0
 		while game.rolling_who != -1:
 			await process_frame
@@ -51,6 +94,16 @@ func run():
 		await process_frame
 	if game.coins.any(func(c): return not c.sleeping):
 		return fail("Coins still moving after impact")
+	game.clear_bodies(game.dice)
+	await process_frame
+	var previews = game.die_faces
+	if previews.faces.size() != 6:
+		return fail("Missing rendered faces")
+	for i in range(6):
+		var face = previews.faces[i]
+		var tile = Vector2(i%3,floori(i/3.0)) * previews.TILE
+		if face.atlas != previews.get_texture() or face.region.position != tile:
+			return fail("Wrong 3D preview tile")
 	game.state = "swap"
 	game.hands = [[1,2,3,4,5],[6,5,4,3,2]]
 	var normal = []
@@ -61,6 +114,12 @@ func run():
 		for child in game.ui.get_children():
 			if child is TextureButton and child.texture_normal is AtlasTexture:
 				var face = child.texture_normal
+				var value = game.hands[floori(count/5.0)][count%5]
+				if face != previews.faces[value-1]:
+					return fail("Wrong face for hand value")
+				var marked = count < 5 and count in selection
+				if (child.self_modulate.r < 1.0) != marked:
+					return fail("Incorrect selection tint")
 				var rect = child.get_rect()
 				if not is_equal_approx(rect.size.x,rect.size.y) or not Rect2(Vector2.ZERO,face.atlas.get_size()).encloses(face.region):
 					return fail(str([rect,face.region,face.atlas.get_size()]))
@@ -71,6 +130,18 @@ func run():
 				count += 1
 		if count != 10:
 			return fail("Missing dice buttons")
+	game.set_classic(true)
+	game.refresh()
+	var flat_count = 0
+	for child in game.ui.get_children():
+		if child is TextureButton and child.texture_normal is AtlasTexture:
+			var expected = "cube_texture_lock_1.png" if flat_count < 5 else "cube_texture_1.png"
+			if child.texture_normal.atlas != game.tex(expected):
+				return fail("Wrong classic face or selection")
+			flat_count += 1
+	if flat_count != 10 or not game.ui.has_node("GraphicsButton"):
+		return fail("Incomplete classic interface")
+	game.set_classic(false)
 	game.state = "result"
 	game.money = [0,40]
 	for language in ["ru","en"]:

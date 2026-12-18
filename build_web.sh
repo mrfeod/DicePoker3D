@@ -16,29 +16,6 @@ if [ -z "$GODOT" ]; then
     exit 1
 fi
 
-# Configure Web export
-cat > export_presets.cfg <<'CFG'
-[preset.0]
-
-name="Web"
-platform="Web"
-runnable=true
-export_filter="all_resources"
-include_filter=""
-exclude_filter=""
-export_path="build/web/index.html"
-
-[preset.0.options]
-
-variant/extensions_support=false
-variant/thread_support=false
-vram_texture_compression/for_desktop=true
-vram_texture_compression/for_mobile=false
-html/export_icon=true
-html/canvas_resize_policy=2
-html/focus_canvas_on_start=true
-progressive_web_app/enabled=false
-CFG
 
 # Prepare output
 mkdir -p "$PWD/build"

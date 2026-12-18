@@ -4,15 +4,16 @@ importer="texture"
 type="CompressedTexture2D"
 uid="uid://b2i5u3a45u4hw"
 path.s3tc="res://.godot/imported/wax_texture_1.png-b3d8402401e57d963a22508816ba771e.s3tc.ctex"
+path.etc2="res://.godot/imported/wax_texture_1.png-b3d8402401e57d963a22508816ba771e.etc2.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc"],
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
 "vram_texture": true
 }
 
 [deps]
 
 source_file="res://assets/wax_texture_1.png"
-dest_files=["res://.godot/imported/wax_texture_1.png-b3d8402401e57d963a22508816ba771e.s3tc.ctex"]
+dest_files=["res://.godot/imported/wax_texture_1.png-b3d8402401e57d963a22508816ba771e.s3tc.ctex", "res://.godot/imported/wax_texture_1.png-b3d8402401e57d963a22508816ba771e.etc2.ctex"]
 
 [params]
 

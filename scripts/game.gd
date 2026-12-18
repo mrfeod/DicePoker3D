@@ -2,10 +2,12 @@ extends Node3D
 const Rules = preload("res://scripts/rules.gd")
 const A = "res://assets/"
 var camera: Camera3D
-var flame: Sprite3D
+var flame: Node3D
 var candle_light: OmniLight3D
+@onready var wax: ShaderMaterial = $Candle/MeshInstance3D.material_override
+@onready var flame_energy: float = $CandleLight.light_energy
 var flicker_rng = RandomNumberGenerator.new()
-var frames: Array = []
+var contacts = {}
 var clock = 0.0
 var state = "menu"
 var money = [20,20]
@@ -16,8 +18,14 @@ var dice: Array = []
 var coins: Array = []
 var ui: Control
 var music: AudioStreamPlayer
+var quitting = false
 var generation = 0
 var dark = false
+@export var classic_environment: Environment
+var classic = false
+var classic_materials = {}
+var fire_frames: Array[Texture2D] = []
+var sepia = ShaderMaterial.new()
 var materials = {}
 var meshes = {}
 var lang = "ru" if OS.get_locale_language() == "ru" else "en"
@@ -26,6 +34,8 @@ var result_combos = [0,0]
 var rolling_who = -1
 var rolling_indices: Array = []
 var dice_shape: Shape3D
+const DieFaces = preload("res://scripts/die_faces.gd")
+var die_faces = DieFaces.new()
 var hand_material = ShaderMaterial.new()
 var config = ConfigFile.new()
 const GRAVITY_SCALE = 2.5
@@ -35,47 +45,128 @@ var next_drop = 0.0
 @onready var coin_shape = make_coin_shape()
 
 func _ready():
+	sepia.shader = preload("res://shaders/sepia.gdshader")
 	hand_material.shader = preload("res://scripts/hand_face.gdshader")
 	for key in ["dice","coin"]:
 		meshes[key] = load("res://models/"+key+".obj")
-	materials.dice = material("cube_texture_1.png")
-	materials.coin = material("coin_texture_1.png")
+	materials.dice = material("cube_texture_1.png",0.55,0.0,0.36)
+	materials.coin = material("coin_texture_1.png",0.66,0.50,1.12)
+	materials.table = $Table/MeshInstance3D.material_override
+	materials.candle = wax
+	for key in materials:
+		var flat = StandardMaterial3D.new()
+		flat.albedo_texture = materials[key].get_shader_parameter("surface")
+		flat.roughness = 0.85
+		flat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		classic_materials[key] = flat
+	add_child(die_faces)
+	die_faces.render_faces(meshes.dice,materials.dice)
 	dice_shape = BoxShape3D.new()
 	dice_shape.margin = 0.08
 	add_bounds()
 	get_window().title = ProjectSettings.get_setting("application/config/name")
 	camera = $Camera3D
 	flame = $Flame
-	candle_light = $CandleLight
 	ui = $Interface/Control
 	music = $Music
-	for i in range(1,26): frames.append(load(A+"fire1_%02d.png"%i))
+	get_tree().auto_accept_quit = false
+	get_window().close_requested.connect(quit_game)
+	add_contact($Candle,2.0,1.65)
+	$Table/MeshInstance3D.material_override.set_shader_parameter("candle", Vector2($Candle.position.x,$Candle.position.z))
 	var stream = music.stream as AudioStreamOggVorbis
 	if stream != null: stream.loop = true
 	config.load("user://settings.cfg")
 	lang = str(config.get_value("game","language",lang))
 	if lang not in ["ru","en"]: lang = "en"
 	if config.get_value("game","music",true): music.play()
+	set_classic(config.get_value("game","classic",false))
 	get_viewport().size_changed.connect(refresh)
 	refresh()
+
+func quit_game():
+	if quitting:
+		return
+	quitting = true
+	music.stop()
+	music.stream = null
+	# Let the audio mixer retire the last playback before engine shutdown.
+	await get_tree().create_timer(0.1, true, false, true).timeout
+	get_tree().quit()
+
 func save_settings():
 	config.set_value("game","language",lang)
 	config.set_value("game","music",music.playing)
+	config.set_value("game","classic",classic)
 	config.save("user://settings.cfg")
-func material(file: String) -> StandardMaterial3D:
-	var m = StandardMaterial3D.new()
-	m.albedo_texture = load(A+file)
-	m.roughness = 0.85
-	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+
+func set_classic(enabled: bool):
+	classic = enabled
+	if classic and fire_frames.is_empty():
+		for i in range(1,26):
+			fire_frames.append(load(A+"fire1_%02d.png"%i))
+	var style = classic_materials if classic else materials
+	$Table/MeshInstance3D.material_override = style.table
+	$Candle/MeshInstance3D.material_override = style.candle
+	$Candle/Contact.visible = not classic
+	for body in dice + coins:
+		# Coins waiting for their drop have no visual yet.
+		if body.has_node("Surface"):
+			body.get_node("Surface").material_override = style.dice if body in dice else style.coin
+			body.get_node("Contact").visible = not classic
+	camera.environment = classic_environment if classic else null
+	$Interface/Vignette.visible = not classic
+	$WindowLight.visible = not classic
+	candle_light = $ClassicLight if classic else $CandleLight
+	candle_light.position = flame.position
+	update_candle()
+
+func update_candle():
+	flame.visible = not dark
+	$Flame/ClassicFire.visible = classic
+	if classic:
+		$Flame/ClassicFire.texture = fire_frames[int(clock*13)%25]
+	$Flame/Fire.visible = not classic
+	$Flame/Halo.visible = not classic
+	$Flame/Fire.emitting = not dark and not classic
+	$ClassicLight.visible = not dark and classic
+	$CandleLight.visible = not dark and not classic
+	die_faces.set_candle_lit(not dark)
+
+func material(file: String, gloss: float, metal: float, relief: float) -> ShaderMaterial:
+	var m = ShaderMaterial.new()
+	m.shader = preload("res://shaders/surface.gdshader")
+	m.set_shader_parameter("surface",load(A+file))
+	m.set_shader_parameter("gloss",gloss)
+	m.set_shader_parameter("metal",metal)
+	m.set_shader_parameter("relief",relief)
 	return m
-func visual(parent: Node3D, mesh: Mesh, mat: Material, size: Vector3 = Vector3.ONE, pos: Vector3 = Vector3.ZERO) -> MeshInstance3D:
+
+func add_contact(body: Node3D, rest_height: float, radius: float):
+	var key = Vector2(rest_height, radius)
+	if not contacts.has(key):
+		var mat = ShaderMaterial.new()
+		mat.shader = preload("res://shaders/contact.gdshader")
+		mat.set_shader_parameter("rest_height",rest_height)
+		mat.set_shader_parameter("radius",radius)
+		var quad = QuadMesh.new()
+		quad.material = mat
+		contacts[key] = quad
+	var shade = MeshInstance3D.new()
+	shade.name = "Contact"
+	shade.visible = not classic
+	shade.mesh = contacts[key]
+	shade.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	shade.extra_cull_margin = 4.0
+	body.add_child(shade)
+
+func visual(parent: Node3D, kind: String, size: Vector3 = Vector3.ONE):
 	var v = MeshInstance3D.new()
-	v.mesh = mesh
-	v.material_override = mat
+	v.name = "Surface"
+	v.mesh = meshes[kind]
+	v.material_override = classic_materials[kind] if classic else materials[kind]
 	parent.add_child(v)
 	v.scale = size
-	v.position = pos
-	return v
+
 func collision(parent: Node3D, shape: Shape3D):
 	var c = CollisionShape3D.new()
 	c.shape = shape
@@ -87,17 +178,30 @@ func light_offset() -> float:
 
 func _process(delta):
 	clock += delta
+	# Preserve the original 25-frame flicker cadence independently of the particles.
 	var frame = int(clock*13)%25
-	flame.texture = frames[frame]
 	if candle_light.visible and frame%3 == 0:
 		candle_light.position = flame.position + Vector3(light_offset(),light_offset(),light_offset())
-	candle_light.light_energy = 3.8+0.12*sin(clock*17)+0.07*sin(clock*31)
+	if classic:
+		$Flame/ClassicFire.texture = fire_frames[frame]
+		candle_light.light_energy = 3.8+0.12*sin(clock*17)+0.07*sin(clock*31)
+	else:
+		var intensity = 1.0 + 0.035*sin(clock*17) + 0.018*sin(clock*31)
+		candle_light.light_energy = flame_energy*intensity
+		$Flame/Halo.scale = Vector3.ONE * intensity
+		wax.set_shader_parameter("heat",0.0 if dark else intensity)
 	if state == "menu":
 		camera.position = Vector3(5+8*cos(clock*0.1),10,-0.5+8*sin(clock*0.1))
 		camera.look_at(Vector3(5,4,-0.5))
 	else:
 		camera.position = Vector3(18,12,8)
 		camera.look_at(Vector3(0,0,4))
+	if classic:
+		# Keep the sprite just in front of the wick as in RenderFlame.
+		var toward_camera = camera.position - flame.position
+		toward_camera.y = 0.0
+		$Flame/ClassicFire.position = toward_camera.normalized() * 0.1
+
 func _unhandled_input(event):
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_ESCAPE:
@@ -114,8 +218,8 @@ func _unhandled_input(event):
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		if camera.unproject_position(flame.position).distance_to(event.position) < 24:
 			dark = not dark
-			flame.visible = not dark
-			candle_light.visible = not dark
+			update_candle()
+
 func clear_bodies(list: Array):
 	for b in list:
 		if is_instance_valid(b): b.queue_free()
@@ -178,7 +282,8 @@ func make_die(pos: Vector3) -> RigidBody3D:
 	b.position = pos
 	add_child(b)
 	collision(b,dice_shape)
-	visual(b,meshes.dice,materials.dice)
+	visual(b,"dice")
+	add_contact(b,0.5,1.03)
 	return b
 
 func make_coin_shape() -> ConvexPolygonShape3D:
@@ -214,7 +319,8 @@ func add_coin():
 		await get_tree().create_timer(delay).timeout
 		if not is_instance_valid(coin) or coin.is_queued_for_deletion(): return
 	collision(coin,coin_shape)
-	visual(coin,meshes.coin,materials.coin,Vector3.ONE*COIN_SIZE)
+	visual(coin,"coin",Vector3.ONE*COIN_SIZE)
+	add_contact(coin,COIN_SIZE*0.05,COIN_SIZE*0.76)
 	coin.gravity_scale = GRAVITY_SCALE
 	coin.sleeping = false
 
@@ -238,7 +344,7 @@ func swap(i: int):
 		pay(0,1)
 	refresh()
 func top_value(b: RigidBody3D) -> int:
-	var normals = [Vector3.BACK,Vector3.UP,Vector3.RIGHT,Vector3.LEFT,Vector3.DOWN,Vector3.FORWARD]
+	var normals = DieFaces.NORMALS
 	var best = -2.0
 	var value = 1
 	for i in range(6):
@@ -257,12 +363,12 @@ func roll(who: int, indices: Array, token: int):
 		rolling_indices.clear()
 		return
 	for i in range(indices.size()):
-		# Release the dice together, with a slight spread across the table.
-		var row = floori(i/3.0)
-		var lane = i%3 - (mini(3,indices.size()-3*row)-1)*0.5
-		var b = make_die(Vector3(0.1+1.85*row,4.0+0.2*i,3+lane*1.9))
+		# Stagger the dice along the near edge without overlapping at release.
+		var lane = i - (indices.size()-1)*0.5
+		var b = make_die(Vector3(1.55+0.5*(i%2),4.0+0.2*i,4+lane*1.85))
 		b.rotation = Vector3(randf()*TAU,randf()*TAU,randf()*TAU)
-		b.linear_velocity = Vector3(randf_range(-8,-6),randf_range(0,1),lane*2+randf_range(-2,2))
+		var forward = randf_range(-4.5,-2.5) + 1.65*minf(lane,0.0)
+		b.linear_velocity = Vector3(forward,randf_range(0,1),lane*0.5+randf_range(-2,2))
 		var axis = Vector3(randf_range(-1,1),randf_range(-1,1),randf_range(-1,1)).normalized()
 		b.angular_velocity = axis*randf_range(6,11)
 		dice.append(b)
@@ -342,10 +448,13 @@ func picture(file: String, p: Vector2, s: Vector2):
 	ui.add_child(t)
 	return t
 func image_button(file: String, p: Vector2, s: Vector2, action: Callable, locked: bool=false, hover: String="", lockfile: String=""):
-	var t = TextureButton.new()
-	t.texture_normal = tex(file)
+	var t = texture_button(tex(file),p,s,action,locked)
 	if hover != "": t.texture_hover = tex(hover)
 	if lockfile != "": t.texture_disabled = tex(lockfile)
+	return t
+func texture_button(texture: Texture2D, p: Vector2, s: Vector2, action: Callable, locked: bool):
+	var t = TextureButton.new()
+	t.texture_normal = texture
 	t.ignore_texture_size = true
 	t.stretch_mode = TextureButton.STRETCH_SCALE
 	t.position = p
@@ -365,27 +474,44 @@ func menu_button(index: int,p: Vector2,s: Vector2,action: Callable):
 	b.stretch_mode = TextureButton.STRETCH_KEEP_ASPECT_CENTERED
 # Horizontal centers of the five openings in the 256 x 64 frame.
 const SLOT_X = [28.6, 78.5, 128.3, 178.2, 227.9]
-# Face centers on the two 256 x 256 dice atlases, ordered by value.
-const PIP_CENTERS = [
+
+const CLASSIC_CENTERS = [
 	Vector2(118,30), Vector2(119.5,82), Vector2(204.5,211.5),
 	Vector2(52,212), Vector2(124,210.5), Vector2(122,148)
 ]
 
-func hand_button(file: String, value: int, index: int, panel: Rect2, locked: bool):
-	var center = panel.position + panel.size * Vector2(SLOT_X[index]/256.0,0.5)
-	# Extend under the frame by one logical pixel to avoid seams.
-	var side = roundf(panel.size.y*0.75)+2
-	var size = Vector2.ONE*side
-	var button = image_button(file,center-size*0.5,size,swap.bind(index),locked)
-	# The source pips are about 10 x 7.5 pixels. Use the same crop for every
-	# face so the pips become round and keep their size when the value changes.
+func classic_face(value: int, marked: bool) -> AtlasTexture:
 	var face = AtlasTexture.new()
-	face.atlas = button.texture_normal
+	face.atlas = tex("cube_texture_lock_1.png" if marked else "cube_texture_1.png")
 	var crop = Vector2(72,54)
-	face.region = Rect2(PIP_CENTERS[value-1]-crop*0.5,crop)
-	button.texture_normal = face
+	face.region = Rect2(CLASSIC_CENTERS[value-1]-crop*0.5,crop)
+	return face
+
+func hand_button(value: int, index: int, panel: Rect2, locked: bool, marked: bool):
+	var center = panel.position + panel.size * Vector2(SLOT_X[index]/256.0,0.5)
+	var size = Vector2.ONE * roundf(panel.size.y*0.75)
+	var face = die_faces.faces[value-1]
+	if classic:
+		face = classic_face(value,marked)
+		size += Vector2.ONE*2
+	var button = texture_button(face,center-size*0.5,size,swap.bind(index),locked)
 	button.material = hand_material
 	button.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	if marked and not classic:
+		button.self_modulate = Color(0.45,0.45,0.48)
+
+func toggle_graphics():
+	set_classic(not classic)
+	save_settings()
+	refresh()
+
+func graphics_button(width: float, k: float, neighbor: float):
+	# Show the style the player will get on the next click.
+	var origin = Vector2(width-(neighbor+72)*k, (neighbor-72)*0.5*k)
+	var button = image_button("icon.png",origin,Vector2(72,72)*k,toggle_graphics)
+	button.name = "GraphicsButton"
+	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	button.material = null if classic else sepia
 
 func refresh():
 	if not is_instance_valid(ui): return
@@ -395,8 +521,9 @@ func refresh():
 	var v = get_viewport().get_visible_rect().size
 	var k = minf(v.y/480.0,v.x/768.0)
 	if state == "menu":
-		menu_button(0,Vector2(v.x/2-150*k,70*k),Vector2(300,65)*k,new_game)
-		menu_button(1,Vector2(v.x/2-150*k,145*k),Vector2(300,65)*k,func(): get_tree().quit())
+		graphics_button(v.x,k,72)
+		menu_button(0,Vector2(v.x/2-150*k,40*k),Vector2(300,65)*k,new_game)
+		menu_button(1,Vector2(v.x/2-150*k,110*k),Vector2(300,65)*k,quit_game)
 		image_button("button_music_on_1.png" if music.playing else "button_music_off_1.png",Vector2(v.x-72*k,0),Vector2(72,72)*k,func():
 			if music.playing: music.stop()
 			else: music.play()
@@ -409,9 +536,8 @@ func refresh():
 		picture("box_texture_1.png",panel.position,panel.size)
 		for i in range(hands[who].size()):
 			var marked = who==0 and i in selected and state=="swap"
-			var file = "cube_texture_lock_1.png" if marked else "cube_texture_1.png"
 			if hands[who][i]>0 and not (who == rolling_who and i in rolling_indices):
-				hand_button(file,hands[who][i],i,panel,who!=0 or state!="swap")
+				hand_button(hands[who][i],i,panel,who!=0 or state!="swap",marked)
 		picture("frame_texture_1.png",panel.position,panel.size)
 		picture("coin_texture_1.png",Vector2(440*k,y+8*k),Vector2(32,32)*k)
 		picture("rate.png",Vector2(436*k,y+46*k),Vector2(40,40)*k)
@@ -432,3 +558,4 @@ func refresh():
 			var index = 0 if money[0]==0 else 1
 			for j in range(2):
 				bitmap_label(lang+"_extra"+str(index)+"_"+str(j),p+Vector2(s.x*0.2,s.y*(0.64+j*0.065)),Vector2(s.x*0.6,s.y*0.065))
+	graphics_button(v.x,k,96)
