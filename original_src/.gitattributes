@@ -1,0 +1,2 @@
+# Preserve original line endings, including files with mixed LF and CRLF.
+* -text

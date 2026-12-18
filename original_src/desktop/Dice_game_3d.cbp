@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>
+<CodeBlocks_project_file>
+	<FileVersion major="1" minor="6" />
+	<Project>
+		<Option title="Dice_game_3d" />
+		<Option pch_mode="2" />
+		<Option compiler="gcc" />
+		<Build>
+			<Target title="Debug">
+				<Option output="bin/Debug/Dice_game_3d" prefix_auto="1" extension_auto="1" />
+				<Option object_output="obj/Debug/" />
+				<Option type="1" />
+				<Option compiler="gcc" />
+				<Compiler>
+					<Add option="-g" />
+				</Compiler>
+			</Target>
+			<Target title="Release">
+				<Option output="bin/Release/Dice_game_3d" prefix_auto="1" extension_auto="1" />
+				<Option object_output="obj/Release/" />
+				<Option type="0" />
+				<Option compiler="gcc" />
+				<Compiler>
+					<Add option="-O2" />
+				</Compiler>
+				<Linker>
+					<Add option="-s" />
+				</Linker>
+			</Target>
+		</Build>
+		<Compiler>
+			<Add option="-Wall" />
+			<Add directory="../tokamak_release/include" />
+			<Add directory="../../../../usr/include/freetype2" />
+		</Compiler>
+		<Linker>
+			<Add option="-ltokamak" />
+			<Add option="-lGL" />
+			<Add option="-lGLU" />
+			<Add option="-lSDL" />
+			<Add option="-lfreetype" />
+			<Add directory="../tokamak_release/lib" />
+		</Linker>
+		<Unit filename="FreeType.cpp" />
+		<Unit filename="FreeType.h" />
+		<Unit filename="pd_interface.cpp" />
+		<Unit filename="pd_interface.h" />
+		<Unit filename="pd_logic.cpp" />
+		<Unit filename="pd_logic.h" />
+		<Unit filename="pd_main.cpp" />
+		<Unit filename="pd_main.h" />
+		<Unit filename="pd_models.h" />
+		<Unit filename="pd_physic.cpp" />
+		<Unit filename="pd_physic.h" />
+		<Unit filename="pd_render.cpp" />
+		<Unit filename="pd_render.h" />
+		<Extensions>
+			<code_completion />
+			<envvars />
+			<lib_finder disable_auto="1" />
+			<debugger />
+		</Extensions>
+	</Project>
+</CodeBlocks_project_file>

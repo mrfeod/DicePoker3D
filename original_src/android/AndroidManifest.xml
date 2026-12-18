@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+      package="com.LongIntStudio.DicePokerPremium"
+      android:versionCode="1"
+      android:versionName="1.0"
+      android:installLocation="preferExternal">
+    <uses-sdk android:minSdkVersion="7" android:targetSdkVersion="16"/>
+    <application 
+        android:icon="@drawable/button_sound_active_1"
+        android:label="Dice Poker">
+        <activity android:name="com.LongIntStudio.DicePokerPremium.WhiteActivity"
+                  android:label="Dice Poker"
+                  android:screenOrientation="landscape">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        </application>
+</manifest> 
