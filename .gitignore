@@ -1,0 +1,9 @@
+# Godot editor cache and generated translations
+.godot/
+*.translation
+
+# Exported builds
+/build/
+
+# macOS
+.DS_Store
