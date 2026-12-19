@@ -26,6 +26,7 @@ var dark = false
 @export var classic_environment: Environment
 var classic = false
 var classic_materials = {}
+var shadow_material: ShaderMaterial
 var fire_frames: Array[Texture2D] = []
 var materials = {}
 var meshes = {}
@@ -53,7 +54,13 @@ func _ready():
 	materials.coin = material("coin_texture_1.png",0.66,0.50,1.12)
 	materials.table = $Table/MeshInstance3D.material_override
 	materials.candle = wax
-	for key in materials:
+	var board = ShaderMaterial.new()
+	board.shader = preload("res://shaders/classic_table.gdshader")
+	board.set_shader_parameter("wood",materials.table.get_shader_parameter("surface"))
+	classic_materials.table = board
+	shadow_material = board.duplicate()
+	shadow_material.set_shader_parameter("projected",true)
+	for key in ["candle","coin","dice"]:
 		var flat = StandardMaterial3D.new()
 		flat.albedo_texture = materials[key].get_shader_parameter("surface")
 		flat.roughness = 0.85
@@ -70,6 +77,7 @@ func _ready():
 	get_tree().auto_accept_quit = false
 	get_window().close_requested.connect(quit_game)
 	add_contact($Candle,2.0,1.65)
+	add_projection($Candle/MeshInstance3D)
 	$Table/MeshInstance3D.material_override.set_shader_parameter("candle", Vector2($Candle.position.x,$Candle.position.z))
 	var stream = music.stream as AudioStreamOggVorbis
 	if stream != null: stream.loop = true
@@ -82,7 +90,7 @@ func _ready():
 	refresh()
 
 func quit_game():
-	if quitting:
+	if quitting or OS.has_feature("web"):
 		return
 	quitting = true
 	music.stop()
@@ -128,6 +136,11 @@ func update_candle():
 	$Flame/Fire.emitting = not dark and not classic
 	$ClassicLight.visible = not dark and classic
 	$CandleLight.visible = not dark and not classic
+	shadow_material.set_shader_parameter("source_position",candle_light.position)
+	$Candle/MeshInstance3D/Projection.visible = classic and not dark
+	for body in dice + coins:
+		if body.has_node("Surface"):
+			body.get_node("Surface/Projection").visible = classic and not dark
 	die_faces.set_candle_lit(not dark)
 
 func material(file: String, gloss: float, metal: float, relief: float) -> ShaderMaterial:
@@ -157,6 +170,16 @@ func add_contact(body: Node3D, rest_height: float, radius: float):
 	shade.extra_cull_margin = 4.0
 	body.add_child(shade)
 
+func add_projection(surface: MeshInstance3D):
+	var shadow = MeshInstance3D.new()
+	shadow.name = "Projection"
+	shadow.mesh = surface.mesh
+	shadow.material_override = shadow_material
+	shadow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	shadow.extra_cull_margin = 24.0
+	shadow.visible = classic and not dark
+	surface.add_child(shadow)
+
 func visual(parent: Node3D, kind: String, size: Vector3 = Vector3.ONE):
 	var v = MeshInstance3D.new()
 	v.name = "Surface"
@@ -164,6 +187,7 @@ func visual(parent: Node3D, kind: String, size: Vector3 = Vector3.ONE):
 	v.material_override = classic_materials[kind] if classic else materials[kind]
 	parent.add_child(v)
 	v.scale = size
+	add_projection(v)
 
 func collision(parent: Node3D, shape: Shape3D):
 	var c = CollisionShape3D.new()
@@ -186,6 +210,7 @@ func _process(delta):
 	var frame = int(clock*13)%25
 	if candle_light.visible and frame%3 == 0:
 		candle_light.position = flame.position + Vector3(light_offset(),light_offset(),light_offset())
+		if classic: shadow_material.set_shader_parameter("source_position",candle_light.position)
 	if classic:
 		$Flame/ClassicFire.texture = fire_frames[frame]
 		candle_light.light_energy = 3.8+0.12*sin(clock*17)+0.07*sin(clock*31)
@@ -353,6 +378,32 @@ func top_value(b: RigidBody3D) -> int:
 			best = y
 			value = i+1
 	return value
+
+func roll_settled() -> bool:
+	# A queued coin may still land on a sleeping die. Ignore only tiny
+	# residual motion in the pile, which can persist after the last drop.
+	for coin in coins:
+		if coin.gravity_scale == 0.0: return false
+		if not coin.sleeping and (coin.linear_velocity.length() > 0.05 or coin.angular_velocity.length() > 0.1):
+			return false
+	for die in dice:
+		if not die.sleeping: return false
+	return true
+
+func resolve_balanced_die() -> bool:
+	for die in dice:
+		var up = die.global_basis.inverse() * Vector3.UP
+		var heights = [absf(up.x),absf(up.y),absf(up.z)]
+		heights.sort()
+		if heights[2]-heights[1] < 0.06:
+			# Two faces are effectively tied. Give just this die a small
+			# bounce and let the simulation decide which face ends up on top.
+			die.sleeping = false
+			die.linear_velocity = Vector3.UP*2.5
+			die.angular_velocity = Vector3(randf_range(-2,2),0,randf_range(-2,2))
+			return true
+	return false
+
 func roll(who: int, indices: Array, token: int):
 	clear_bodies(dice)
 	rolling_who = who
@@ -372,17 +423,17 @@ func roll(who: int, indices: Array, token: int):
 		var axis = Vector3(randf_range(-1,1),randf_range(-1,1),randf_range(-1,1)).normalized()
 		b.angular_velocity = axis*randf_range(6,11)
 		dice.append(b)
-	var elapsed = 0.0
 	var still = 0.0
-	while elapsed<12.0 and still<0.25:
-		await get_tree().create_timer(0.1).timeout
+	while true:
+		await get_tree().physics_frame
 		if token != generation: return
-		elapsed += 0.1
-		var quiet = true
-		for b in dice:
-			if b.linear_velocity.length()>0.12 or b.angular_velocity.length()>0.15: quiet = false
-		still = still+0.1 if quiet and elapsed>0.4 else 0.0
-	if token != generation: return
+		if not roll_settled():
+			still = 0.0
+			continue
+		still += get_physics_process_delta_time()
+		if still < 0.15: continue
+		if not resolve_balanced_die(): break
+		still = 0.0
 	if hands[who].is_empty(): hands[who] = [0,0,0,0,0]
 	for i in range(indices.size()): hands[who][indices[i]] = top_value(dice[i])
 	hands[who].sort()
@@ -566,12 +617,14 @@ func refresh():
 		update_menu_camera()
 		# Use the typical flame tip on the orbit axis so flicker never moves the buttons.
 		var tip = camera.unproject_position(MENU_FOCUS+Vector3.UP*0.78).y
+		var menu_height = 65.0 if OS.has_feature("web") else 135.0
 		if v.x < 300*k+2*(side*(3 if show_fullscreen else 2)+4):
 			# Leave the top-right icons clear of the centered menu on narrow screens.
-			k = minf(k,(tip-2*side-0.01*v.y)/135.0)
-		var top = (tip-135*k)*0.5
+			k = minf(k,(tip-2*side-0.01*v.y)/menu_height)
+		var top = (tip-menu_height*k)*0.5
 		menu_button(0,Vector2(v.x/2-150*k,top),Vector2(300,65)*k,new_game.call_deferred)
-		menu_button(1,Vector2(v.x/2-150*k,top+70*k),Vector2(300,65)*k,quit_game)
+		if not OS.has_feature("web"):
+			menu_button(1,Vector2(v.x/2-150*k,top+70*k),Vector2(300,65)*k,quit_game)
 		return
 	var actions = k*0.85
 	for who in range(2):

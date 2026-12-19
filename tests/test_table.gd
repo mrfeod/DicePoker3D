@@ -43,6 +43,11 @@ func run():
 	await create_timer(0.3).timeout
 	if not game.coins[1].get_node("Surface").material_override is StandardMaterial3D:
 		return fail("Delayed coin did not use classic material")
+	var coin_shadow = game.coins[1].get_node("Surface/Projection")
+	if not coin_shadow.visible or coin_shadow.mesh != game.meshes.coin:
+		return fail("Delayed coin has no classic projection")
+	if game.shadow_material.get_shader_parameter("source_position") != game.candle_light.position:
+		return fail("Projection did not follow flame flicker")
 	game.set_classic(false)
 	for i in range(420):
 		await process_frame
@@ -68,12 +73,22 @@ func run():
 				return fail("Style switch interrupted throw")
 			if die.get_node("Contact").visible or die.get_node("Surface").material_override != game.classic_materials.dice:
 				return fail("In-flight die did not switch to classic graphics")
+			var shadows = [coin_shadow,die.get_node("Surface/Projection"),candle.get_node("Projection")]
+			for lit in [true,false,true]:
+				game.dark = not lit
+				game.update_candle()
+				for shadow in shadows:
+					if shadow.visible != lit or shadow.material_override != game.shadow_material:
+						return fail("Classic projection out of sync with flame")
 			game.set_classic(false)
+			if shadows.any(func(shadow): return shadow.visible):
+				return fail("Classic projections remained visible in modern mode")
 			game.refresh()
 			if not die.get_node("Contact").visible or die.get_node("Surface").material_override != game.materials.dice:
 				return fail("Modern die material not restored")
 		var ticks = 0
 		while game.rolling_who != -1:
+			if ticks > 240: return fail("Roll did not settle")
 			await process_frame
 			ticks += 1
 			woke = woke or game.coins.any(func(c): return not c.sleeping)
@@ -86,15 +101,44 @@ func run():
 					var screen = game.camera.unproject_position(die.global_transform * local)
 					if not root.get_visible_rect().has_point(screen):
 						return fail(str(screen))
-		if ticks > 240:
-			return fail("Slow roll %d" % ticks)
+		if not game.roll_settled():
+			return fail("Scored before the dice settled")
 	if not woke or positions == game.coins.map(func(c): return c.position):
 		return fail("No impact")
 	for i in range(180):
 		await process_frame
 	if game.coins.any(func(c): return not c.sleeping):
 		return fail("Coins still moving after impact")
-	game.clear_bodies(game.dice)
+	game.next_round()
+	await process_frame
+	# A slow, awake die used to pass the speed check and the 12 s timeout.
+	game.roll(0,[0],game.generation)
+	var balanced = game.dice[0]
+	balanced.can_sleep = false
+	balanced.position = Vector3(0,0.5,3)
+	balanced.linear_velocity = Vector3.ZERO
+	balanced.angular_velocity = Vector3.ZERO
+	balanced.rotation = Vector3.ZERO
+	await create_timer(12.5).timeout
+	if game.rolling_who != 0 or not game.hands[0].is_empty():
+		return fail("Timeout scored an awake die")
+	balanced.can_sleep = true
+	balanced.position = Vector3(0,0.67,3)
+	balanced.rotation = Vector3(0,0,PI/4)
+	await physics_frame
+	balanced.sleeping = true
+	await create_timer(0.2).timeout
+	if game.rolling_who != 0 or balanced.sleeping:
+		return fail("Scored a die balanced on an edge")
+	game.next_drop = game.clock+2.0
+	game.add_coin()
+	await create_timer(1.9).timeout
+	if game.rolling_who != 0:
+		return fail("Scored before the pending coin drop")
+	await create_timer(4.0).timeout
+	if game.rolling_who != -1 or game.hands[0].back() != game.top_value(balanced):
+		return fail("Did not score the final resting face")
+	game.next_round()
 	await process_frame
 	var previews = game.die_faces
 	if previews.faces.size() != 6:
