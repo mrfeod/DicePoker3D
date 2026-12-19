@@ -23,7 +23,7 @@ func run():
 		await process_frame
 		if fire.emitting != lit or game.flame.visible != lit or game.candle_light.visible != lit:
 			return fail("Flame and light out of sync")
-		if game.die_faces.candle_light.visible != lit:
+		if game.die_faces.faces[0].atlas != (game.die_faces.LIT if lit else game.die_faces.UNLIT):
 			return fail("Hand lighting out of sync")
 		if (game.wax.get_shader_parameter("heat") > 0.0) != lit:
 			return fail("Wax glow out of sync")
@@ -102,7 +102,7 @@ func run():
 	for i in range(6):
 		var face = previews.faces[i]
 		var tile = Vector2(i%3,floori(i/3.0)) * previews.TILE
-		if face.atlas != previews.get_texture() or face.region.position != tile:
+		if face.atlas != previews.LIT or face.region.position != tile:
 			return fail("Wrong 3D preview tile")
 	game.state = "swap"
 	game.hands = [[1,2,3,4,5],[6,5,4,3,2]]
@@ -130,6 +130,21 @@ func run():
 				count += 1
 		if count != 10:
 			return fail("Missing dice buttons")
+	for lit in [false,true]:
+		var hand = game.hands.duplicate(true)
+		game.dark = not lit
+		game.update_candle()
+		var atlas = previews.LIT if lit else previews.UNLIT
+		var count = 0
+		for child in game.ui.get_children():
+			if child is TextureButton and child.texture_normal is AtlasTexture:
+				var face = child.texture_normal
+				if face.atlas != atlas or [child.get_rect(),face.region] != normal[count]:
+					return fail("Candle changed hand geometry or used wrong atlas")
+				if (child.self_modulate.r < 1.0) != (count < 5):
+					return fail("Candle changed selection tint")
+				count += 1
+		if count != 10 or game.hands != hand: return fail("Candle changed hand")
 	game.set_classic(true)
 	game.refresh()
 	var flat_count = 0

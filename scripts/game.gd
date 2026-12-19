@@ -1,6 +1,8 @@
 extends Node3D
+const FullscreenButton = preload("res://scripts/fullscreen_button.gd")
 const Rules = preload("res://scripts/rules.gd")
 const A = "res://assets/"
+@onready var show_fullscreen := FullscreenButton.available()
 var camera: Camera3D
 var flame: Node3D
 var candle_light: OmniLight3D
@@ -25,7 +27,6 @@ var dark = false
 var classic = false
 var classic_materials = {}
 var fire_frames: Array[Texture2D] = []
-var sepia = ShaderMaterial.new()
 var materials = {}
 var meshes = {}
 var lang = "ru" if OS.get_locale_language() == "ru" else "en"
@@ -45,7 +46,6 @@ var next_drop = 0.0
 @onready var coin_shape = make_coin_shape()
 
 func _ready():
-	sepia.shader = preload("res://shaders/sepia.gdshader")
 	hand_material.shader = preload("res://scripts/hand_face.gdshader")
 	for key in ["dice","coin"]:
 		meshes[key] = load("res://models/"+key+".obj")
@@ -59,8 +59,6 @@ func _ready():
 		flat.roughness = 0.85
 		flat.cull_mode = BaseMaterial3D.CULL_DISABLED
 		classic_materials[key] = flat
-	add_child(die_faces)
-	die_faces.render_faces(meshes.dice,materials.dice)
 	dice_shape = BoxShape3D.new()
 	dice_shape.margin = 0.08
 	add_bounds()
@@ -176,6 +174,12 @@ func light_offset() -> float:
 	var sign_value = 1 if flicker_rng.randi_range(0,1) else -1
 	return sign_value * flicker_rng.randi_range(0,9) / 5000.0
 
+const MENU_FOCUS = Vector3(5,4,-0.5)
+
+func update_menu_camera():
+	camera.position = MENU_FOCUS + Vector3(8*cos(clock*0.1),6,8*sin(clock*0.1))
+	camera.look_at(MENU_FOCUS)
+
 func _process(delta):
 	clock += delta
 	# Preserve the original 25-frame flicker cadence independently of the particles.
@@ -191,11 +195,8 @@ func _process(delta):
 		$Flame/Halo.scale = Vector3.ONE * intensity
 		wax.set_shader_parameter("heat",0.0 if dark else intensity)
 	if state == "menu":
-		camera.position = Vector3(5+8*cos(clock*0.1),10,-0.5+8*sin(clock*0.1))
-		camera.look_at(Vector3(5,4,-0.5))
-	else:
-		camera.position = Vector3(18,12,8)
-		camera.look_at(Vector3(0,0,4))
+		update_menu_camera()
+
 	if classic:
 		# Keep the sprite just in front of the wick as in RenderFlame.
 		var toward_camera = camera.position - flame.position
@@ -205,9 +206,8 @@ func _process(delta):
 func _unhandled_input(event):
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_ESCAPE:
-			var window = get_window()
-			if window.mode in [Window.MODE_FULLSCREEN, Window.MODE_EXCLUSIVE_FULLSCREEN]:
-				window.mode = Window.MODE_WINDOWED
+			if state == "menu":
+				quit_game()
 			else:
 				menu()
 		elif event.keycode in [KEY_SPACE,KEY_ENTER]: throw_pressed()
@@ -216,7 +216,7 @@ func _unhandled_input(event):
 			save_settings()
 			refresh()
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
-		if camera.unproject_position(flame.position).distance_to(event.position) < 24:
+		if camera.unproject_position(flame.position).distance_to(event.position) < maxf(22,ui.size.y/24):
 			dark = not dark
 			update_candle()
 
@@ -495,7 +495,7 @@ func hand_button(value: int, index: int, panel: Rect2, locked: bool, marked: boo
 		face = classic_face(value,marked)
 		size += Vector2.ONE*2
 	var button = texture_button(face,center-size*0.5,size,swap.bind(index),locked)
-	button.material = hand_material
+	if classic: button.material = hand_material
 	button.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	if marked and not classic:
 		button.self_modulate = Color(0.45,0.45,0.48)
@@ -505,13 +505,47 @@ func toggle_graphics():
 	save_settings()
 	refresh()
 
-func graphics_button(width: float, k: float, neighbor: float):
+func toolbar(width: float, side: float, y: float):
 	# Show the style the player will get on the next click.
-	var origin = Vector2(width-(neighbor+72)*k, (neighbor-72)*0.5*k)
-	var button = image_button("icon.png",origin,Vector2(72,72)*k,toggle_graphics)
+	var origin = Vector2(width-2*side,y)
+	var size = Vector2.ONE*side
+	var icon = "button_color" if classic else "button_sepia"
+	var button = image_button(icon+".png",origin,size,toggle_graphics,false,icon+"_active.png")
 	button.name = "GraphicsButton"
 	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	button.material = null if classic else sepia
+	if show_fullscreen:
+		var fullscreen = FullscreenButton.new()
+		fullscreen.position = origin-Vector2(side,0)
+		fullscreen.size = size
+		ui.add_child(fullscreen)
+
+	var last = Vector2(width-side,y)
+	if state == "menu":
+		image_button("button_music_on_1.png" if music.playing else "button_music_off_1.png",last,size,func():
+			if music.playing: music.stop()
+			else: music.play()
+			save_settings()
+			refresh(),false,"button_music_active_1.png")
+	else:
+		image_button("button_exit_1.png",last,size,menu.call_deferred,false,"button_exit_active_1.png")
+
+func layout_table(view: Vector2):
+	if state == "menu": return
+	var aspect = view.x/view.y
+	camera.position = Vector3(18,12,8)
+	camera.look_at(Vector3(0,0,4))
+	if aspect >= 4.0/3.0: return
+
+	# Look slightly farther down the table, keeping the same vertical FOV.
+	var target = Vector3(-2.5,1,3)
+	var back = Vector3(1,1.05,0).normalized()
+	# Allow for perspective at the nearest top corner of the dice enclosure.
+	var near_depth = (Vector3(3,6,3)-target).dot(back)
+	var distance = near_depth + 7.15/(aspect*tan(deg_to_rad(camera.fov*0.5)))
+	# Blend through near-square sizes so resizing never snaps the view.
+	var wide = smoothstep(1.0,4.0/3.0,aspect)
+	camera.position = (target+back*distance).lerp(camera.position,wide)
+	camera.look_at(target.lerp(Vector3(0,0,4),wide))
 
 func refresh():
 	if not is_instance_valid(ui): return
@@ -519,17 +553,27 @@ func refresh():
 		ui.remove_child(child)
 		child.queue_free()
 	var v = get_viewport().get_visible_rect().size
-	var k = minf(v.y/480.0,v.x/768.0)
+	layout_table(v)
+	# Keep the same pixel grid for all three toolbar slots across game states.
+	var side = roundf(minf(v.y*0.094,v.x*0.16))
+	var stacked = v.x < 1.1*v.y
+	var k = minf(v.y/660.0,v.x/768.0)
+	if stacked: k = minf(v.x/544.0,v.y/740.0)
+	var offset = ceilf(96*k) if stacked else 0.0
+	toolbar(v.x,side,0.0 if state == "menu" else offset)
 	if state == "menu":
-		graphics_button(v.x,k,72)
-		menu_button(0,Vector2(v.x/2-150*k,40*k),Vector2(300,65)*k,new_game)
-		menu_button(1,Vector2(v.x/2-150*k,110*k),Vector2(300,65)*k,quit_game)
-		image_button("button_music_on_1.png" if music.playing else "button_music_off_1.png",Vector2(v.x-72*k,0),Vector2(72,72)*k,func():
-			if music.playing: music.stop()
-			else: music.play()
-			save_settings()
-			refresh(),false,"button_music_active_1.png")
+		k = minf(v.x/440.0,v.y/660.0)
+		update_menu_camera()
+		# Use the typical flame tip on the orbit axis so flicker never moves the buttons.
+		var tip = camera.unproject_position(MENU_FOCUS+Vector3.UP*0.78).y
+		if v.x < 300*k+2*(side*(3 if show_fullscreen else 2)+4):
+			# Leave the top-right icons clear of the centered menu on narrow screens.
+			k = minf(k,(tip-2*side-0.01*v.y)/135.0)
+		var top = (tip-135*k)*0.5
+		menu_button(0,Vector2(v.x/2-150*k,top),Vector2(300,65)*k,new_game.call_deferred)
+		menu_button(1,Vector2(v.x/2-150*k,top+70*k),Vector2(300,65)*k,quit_game)
 		return
+	var actions = k*0.85
 	for who in range(2):
 		var y = v.y-96*k if who==0 else 0.0
 		var panel = Rect2(Vector2(0,y),Vector2(432,96)*k)
@@ -543,11 +587,10 @@ func refresh():
 		picture("rate.png",Vector2(436*k,y+46*k),Vector2(40,40)*k)
 		bitmap_label("count"+str(money[who]),Vector2(474*k,y+11.5*k),Vector2(58,25)*k)
 		bitmap_label("count"+str(bets[who]),Vector2(474*k,y+53.5*k),Vector2(58,25)*k)
-	image_button("button_exit_1.png",Vector2(v.x-96*k,0),Vector2(96,96)*k,menu,false,"button_exit_active_1.png")
-	image_button("button_rate_1.png",Vector2(v.x-224*k,v.y-96*k),Vector2(96,96)*k,bet,state!="bet","button_rate_active_1.png","button_rate_lock_1.png")
-	image_button("button_throw_1.png",Vector2(v.x-128*k,v.y-128*k),Vector2(128,128)*k,throw_pressed,state not in ["bet","swap"],"button_throw_active_1.png","button_throw_lock_1.png")
+	image_button("button_rate_1.png",Vector2(v.x-224*actions,v.y-offset-96*actions),Vector2(96,96)*actions,bet,state!="bet","button_rate_active_1.png","button_rate_lock_1.png")
+	image_button("button_throw_1.png",Vector2(v.x-128*actions,v.y-offset-128*actions),Vector2(128,128)*actions,throw_pressed,state not in ["bet","swap"],"button_throw_active_1.png","button_throw_lock_1.png")
 	if state == "result":
-		var s = Vector2(minf(v.x,v.y*4/3),minf(v.y,v.x*3/4))
+		var s = Vector2(4,3)*minf(v.x/4.0,(v.y-2.0*(offset+128*actions))/3.0)
 		var p = (v-s)/2
 		image_button("final_texture_1.png",p,s,throw_pressed)
 		bitmap_label(lang+"_result"+str(result_index),p+Vector2(s.x*0.19,s.y*0.24),Vector2(s.x*0.62,s.y*0.16))
@@ -558,4 +601,3 @@ func refresh():
 			var index = 0 if money[0]==0 else 1
 			for j in range(2):
 				bitmap_label(lang+"_extra"+str(index)+"_"+str(j),p+Vector2(s.x*0.2,s.y*(0.64+j*0.065)),Vector2(s.x*0.6,s.y*0.065))
-	graphics_button(v.x,k,96)
