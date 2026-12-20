@@ -1,0 +1,12 @@
+[gd_resource type="ShaderMaterial" load_steps=2 format=3]
+
+[sub_resource type="Shader" id="controls"]
+code = "shader_type canvas_item;
+void fragment() {
+	// Bring out detail in the dark wood and metal of the original icons.
+	COLOR.rgb = mix(COLOR.rgb, sqrt(COLOR.rgb), 0.5);
+}
+"
+
+[resource]
+shader = SubResource("controls")

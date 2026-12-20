@@ -1,39 +1,74 @@
 shader_type spatial;
 render_mode cull_disabled;
 uniform sampler2D surface : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
-uniform vec2 candle;
+uniform sampler2D relief_map : filter_linear_mipmap_anisotropic, repeat_enable;
+uniform vec3 candle;
+uniform float heat = 1.0;
 varying vec2 table_position;
+varying vec3 plume;
+varying float window_glint;
+varying float joint_depth;
 
 void vertex() {
+	plume = (VIEW_MATRIX*vec4(candle,1.0)).xyz;
 	table_position = (MODEL_MATRIX * vec4(VERTEX,1.0)).xz;
 }
 
-float grain(vec2 p) {
-	return texture(surface, p).g;
-}
-
 void fragment() {
-	vec2 uv = UV;
-	vec2 step_uv = 1.0 / vec2(textureSize(surface,0));
-	vec3 color = texture(surface, uv).rgb;
-	float detail = color.g;
-	float dx = grain(uv-vec2(step_uv.x,0.0))-grain(uv+vec2(step_uv.x,0.0));
-	float dy = grain(uv-vec2(0.0,step_uv.y))-grain(uv+vec2(0.0,step_uv.y));
-	NORMAL = normalize(NORMAL + 0.5 * (TANGENT * dx + BINORMAL * dy));
-	ALBEDO = color * vec3(0.73,0.66,0.57);
-	ROUGHNESS = 0.5 + 0.25 * (1.0-detail);
+	// Refract the boards behind the rising hot air without a screen copy.
+	vec2 offset = VERTEX.xy*(plume.z/VERTEX.z)-plume.xy;
+	float air = heat*(1.0-smoothstep(0.04,0.34,abs(offset.x))) *
+		smoothstep(0.28,0.56,offset.y)*(1.0-smoothstep(0.6,1.5,offset.y));
+	vec2 uv = UV + 0.00056*air*sin(offset.y*18.0-TIME*8.0)*vec2(0.5,1.0);
+	vec3 wood = texture(surface, uv, 0.85).rgb;
+	vec3 grain = texture(relief_map, uv, 0.25).rgb;
+	joint_depth = grain.b;
+	vec2 slope = (grain.xy - 0.5) * 1.55;
+	// Worn edges expose lighter wood where the varnish has rubbed off.
+	float bevel = smoothstep(0.14,0.48,abs(slope.x)) * (1.0-joint_depth);
+	wood = mix(wood,wood*1.32 + vec3(0.13,0.066,0.028),bevel);
+	NORMAL = normalize(NORMAL + TANGENT*slope.x + BINORMAL*slope.y);
+	float worn = smoothstep(0.035,0.36,wood.g);
+	// Soft reflection of the tall window across the polished grain.
+	vec3 ray = mat3(INV_VIEW_MATRIX) * reflect(-VIEW,NORMAL);
+	vec2 delta = (ray.zy - vec2(-0.31,0.55)) * vec2(7.5,4.0);
+	window_glint = exp(-dot(delta,delta)) * smoothstep(0.4,0.8,-ray.x);
+	ROUGHNESS = mix(0.72,0.32,max(worn,bevel)) + 0.23*joint_depth;
+	ALBEDO = wood * vec3(0.96,0.88,0.79) * (1.0 - joint_depth*0.94);
+	// Warm bounce from the translucent foot of the candle.
+	float r = length(table_position-candle.xz);
+	EMISSION = heat * ALBEDO * vec3(0.52,0.24,0.075) * exp(-0.16*r*r);
 }
 
 void light() {
-	float diffuse = max(dot(NORMAL, LIGHT),0.0);
-	float shine = pow(max(dot(NORMAL,normalize(LIGHT+VIEW)),0.0), 24.0);
+	vec3 h = normalize(LIGHT+VIEW);
+	float nl = max(dot(NORMAL,LIGHT),0.0);
+	float nh = max(dot(NORMAL,h),0.0);
+	float nv = max(dot(NORMAL,VIEW),0.0);
+	float fresnel = 0.035 + 0.48*pow(1.0-nv,5.0);
 	float visibility = ATTENUATION;
 	if (!LIGHT_IS_DIRECTIONAL) {
-		// Fade the point source's hard umbra into the penumbra of the flame.
-		float r = distance(table_position,candle);
-		visibility *= 0.04 + 0.96 * smoothstep(4.0,6.0,r);
+		float r = distance(table_position,candle.xz);
+		visibility *= 0.06 + 0.78*smoothstep(2.7,7.0,r) + 1.15*smoothstep(8.0,15.0,r);
 	}
-	vec3 light = LIGHT_COLOR * visibility / PI;
-	DIFFUSE_LIGHT += light * diffuse;
-	SPECULAR_LIGHT += light * shine * (1.0-ROUGHNESS) * 0.18;
+	// Broad pool of cool fill across the play area, fading into the room.
+	if (LIGHT_IS_DIRECTIONAL) {
+		float distance_to_window = dot(table_position,vec2(0.76,-0.65))+3.2;
+		float bar = exp(-0.48*distance_to_window*distance_to_window);
+		float pane = exp(-0.021*distance_to_window*distance_to_window);
+		visibility *= 0.34 + pane*(0.94 - 0.59*bar);
+	}
+	vec3 radiance = LIGHT_COLOR * visibility / PI;
+	// Keep the flame reflection visible where diffuse light is softened.
+	float polish = 1.0 - smoothstep(0.32,0.72,ROUGHNESS);
+	float power = mix(18.0,86.0,polish);
+	float sheen = (power+2.0)*0.125*pow(nh,power) + 1.2*pow(nh,9.0);
+	float reflected = visibility;
+	if (LIGHT_IS_DIRECTIONAL) {
+		sheen += window_glint*6.0;
+	} else {
+		reflected = mix(visibility,ATTENUATION,0.72*smoothstep(1.6,4.2,distance(table_position,candle.xz)));
+	}
+	DIFFUSE_LIGHT += radiance * nl;
+	SPECULAR_LIGHT += LIGHT_COLOR * (1.0-joint_depth) * reflected * nl * fresnel * sheen * (0.12+polish) / PI;
 }

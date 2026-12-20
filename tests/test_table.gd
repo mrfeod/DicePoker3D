@@ -12,6 +12,32 @@ func run():
 	await process_frame
 	var fire = game.get_node("Flame/Fire")
 	var candle = game.get_node("Candle/MeshInstance3D")
+	var original = preload("res://models/candle.obj")
+	var modern = preload("res://models/candle_modern.obj")
+	if candle.mesh != modern or candle.get_node("Projection").mesh != original:
+		return fail("Candle mesh or classic shadow silhouette is wrong")
+	var tip_local = Vector3.DOWN
+	for vertex in modern.surface_get_arrays(0)[Mesh.ARRAY_VERTEX]:
+		if vertex.y > tip_local.y:
+			tip_local = vertex
+	var tip = candle.to_global(tip_local)
+	if tip.distance_to(fire.global_position) > 0.06:
+		return fail("Wick tip outside the flame base")
+	if game.materials.table.get_shader_parameter("surface") != game.tex("table_texture_hd.png"):
+		return fail("Modern table must use the HD boards")
+	if game.classic_materials.table.get_shader_parameter("wood") != game.tex("table_texture_1.png"):
+		return fail("Classic table must keep the original boards")
+	if game.classic_materials.candle.albedo_texture != game.tex("wax_texture_1.png"):
+		return fail("Classic candle must keep the original wax")
+	if game.materials.candle.shader != preload("res://shaders/wax.gdshader"):
+		return fail("Modern candle must use solid wax")
+	for material in [game.materials.table, game.materials.dice, game.materials.coin]:
+		var relief = material.get_shader_parameter("relief_map")
+		var expected = material.get_shader_parameter("surface").get_size()
+		if material == game.materials.table:
+			expected *= 0.5
+		if not relief or relief.get_size() != expected:
+			return fail("Missing or mismatched relief map")
 	if not game.candle_light.shadow_enabled or not (game.candle_light.shadow_caster_mask & candle.layers) or candle.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF:
 		return fail("Candle must cast its own shadow")
 	for lit in [false,true]:
@@ -20,18 +46,45 @@ func run():
 		click.pressed = true
 		click.position = game.camera.unproject_position(game.flame.position)
 		game._unhandled_input(click)
+		game._process(0.1)
+		if game.flame_level <= 0.0 or game.flame_level >= 1.0:
+			return fail("Missing flame transition")
+		if not lit:
+			var fading = game.flame_level
+			click.position = game.camera.unproject_position(game.flame.position)
+			game._unhandled_input(click)
+			game._process(0.04)
+			if game.flame_level <= fading or game.flame_level >= 1.0:
+				return fail("Relighting interrupted the fade abruptly")
+			click.position = game.camera.unproject_position(game.flame.position)
+			game._unhandled_input(click)
+		game._process(0.4)
+		if not lit:
+			if game.melt <= 0.0 or game.melt >= 1.0:
+				return fail("Missing residual wax heat")
+			game._process(game.COOL_SECONDS)
+			if game.wax.get_shader_parameter("melt") != 0.0:
+				return fail("Wax did not solidify")
 		await process_frame
 		if fire.emitting != lit or game.flame.visible != lit or game.candle_light.visible != lit:
 			return fail("Flame and light out of sync")
+		if not game.get_node("WindowLight").visible or game.get_node("WindowLight").light_energy <= 0.0:
+			return fail("Window light must stay on in HD")
 		if game.die_faces.faces[0].atlas != (game.die_faces.LIT if lit else game.die_faces.UNLIT):
 			return fail("Hand lighting out of sync")
 		if (game.wax.get_shader_parameter("heat") > 0.0) != lit:
 			return fail("Wax glow out of sync")
+		if (game.materials.table.get_shader_parameter("heat") > 0.0) != lit:
+			return fail("Table glow out of sync")
 		if not lit:
 			game.set_classic(true)
+			if candle.mesh != original:
+				return fail("Classic candle mesh not restored")
 			if game.candle_light.visible or game.flame.visible:
 				return fail("Style switch relit the candle")
 			game.set_classic(false)
+			if candle.mesh != modern:
+				return fail("Modern candle mesh not restored")
 	game.new_game()
 	seed(42)
 	for i in range(30):
@@ -77,6 +130,8 @@ func run():
 			for lit in [true,false,true]:
 				game.dark = not lit
 				game.update_candle()
+				if die.get_node("Contact").mesh.material.get_shader_parameter("lit") != lit:
+					return fail("Die shadow out of sync with flame")
 				for shadow in shadows:
 					if shadow.visible != lit or shadow.material_override != game.shadow_material:
 						return fail("Classic projection out of sync with flame")
@@ -127,9 +182,10 @@ func run():
 	balanced.rotation = Vector3(0,0,PI/4)
 	await physics_frame
 	balanced.sleeping = true
-	await create_timer(0.2).timeout
-	if game.rolling_who != 0 or balanced.sleeping:
-		return fail("Scored a die balanced on an edge")
+	var pose = balanced.transform
+	await create_timer(0.18).timeout
+	if game.rolling_who != 0 or not balanced.sleeping or not balanced.transform.is_equal_approx(pose):
+		return fail("Moved or scored a resting die during the viewing pause")
 	game.next_drop = game.clock+2.0
 	game.add_coin()
 	await create_timer(1.9).timeout
@@ -155,7 +211,10 @@ func run():
 		game.selected = selection
 		game.refresh()
 		var count = 0
+		var panel = Rect2()
 		for child in game.ui.get_children():
+			if child is TextureRect and child.texture == preload("res://assets/box_texture_hd.tres"):
+				panel = child.get_rect()
 			if child is TextureButton and child.texture_normal is AtlasTexture:
 				var face = child.texture_normal
 				var value = game.hands[floori(count/5.0)][count%5]
@@ -167,6 +226,9 @@ func run():
 				var rect = child.get_rect()
 				if not is_equal_approx(rect.size.x,rect.size.y) or not Rect2(Vector2.ZERO,face.atlas.get_size()).encloses(face.region):
 					return fail(str([rect,face.region,face.atlas.get_size()]))
+				var center = panel.position + panel.size * Vector2(game.SLOT_X[count%5]/256.0,0.5)
+				if not rect.get_center().is_equal_approx(center):
+					return fail("HD die not centered")
 				if selection.is_empty():
 					normal.append([rect,face.region])
 				elif normal[count] != [rect,face.region]:
@@ -179,6 +241,14 @@ func run():
 		game.dark = not lit
 		game.update_candle()
 		var atlas = previews.LIT if lit else previews.UNLIT
+		if atlas.get_size() != Vector2(4,2)*previews.TILE:
+			return fail("Unexpected hand atlas size")
+		for row in range(2):
+			var icon = [previews.coin,previews.pile][row]
+			if icon.atlas != atlas or icon.region.position != Vector2(3,row)*previews.TILE:
+				return fail("Money icon lighting or position changed")
+			if game.ui.get_children().filter(func(c): return c is TextureRect and c.texture == icon).size() != 2:
+				return fail("Money icon missing from a panel")
 		var count = 0
 		for child in game.ui.get_children():
 			if child is TextureButton and child.texture_normal is AtlasTexture:
@@ -194,6 +264,8 @@ func run():
 	var flat_count = 0
 	for child in game.ui.get_children():
 		if child is TextureButton and child.texture_normal is AtlasTexture:
+			if child.get_rect() != normal[flat_count][0]:
+				return fail("Switching graphics moved a die")
 			var expected = "cube_texture_lock_1.png" if flat_count < 5 else "cube_texture_1.png"
 			if child.texture_normal.atlas != game.tex(expected):
 				return fail("Wrong classic face or selection")

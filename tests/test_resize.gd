@@ -43,7 +43,7 @@ func run():
 			if state != "menu" and size.x < size.y*1.1:
 				var panel_bottom = -1.0
 				for child in game.ui.get_children():
-					if child is TextureRect and child.texture == game.tex("frame_texture_1.png") and child.position.y < size.y/2:
+					if child is TextureRect and (child.texture == game.tex("frame_texture_1.png") or child.material == preload("res://assets/frame_texture_hd.tres")) and child.position.y < size.y/2:
 						panel_bottom = child.get_rect().end.y
 				if row != ceilf(panel_bottom):
 					return fail("Toolbar must sit below the opponent panel")

@@ -9,6 +9,7 @@ var candle_light: OmniLight3D
 @onready var wax: ShaderMaterial = $Candle/MeshInstance3D.material_override
 @onready var flame_energy: float = $CandleLight.light_energy
 var flicker_rng = RandomNumberGenerator.new()
+var last_light_frame := -1
 var contacts = {}
 var clock = 0.0
 var state = "menu"
@@ -23,6 +24,9 @@ var music: AudioStreamPlayer
 var quitting = false
 var generation = 0
 var dark = false
+var flame_level := 1.0
+var melt := 1.0
+const COOL_SECONDS = 12.0
 @export var classic_environment: Environment
 var classic = false
 var classic_materials = {}
@@ -47,22 +51,23 @@ var next_drop = 0.0
 @onready var coin_shape = make_coin_shape()
 
 func _ready():
+	add_child(preload("res://scripts/frame_pacing.gd").new())
 	hand_material.shader = preload("res://scripts/hand_face.gdshader")
 	for key in ["dice","coin"]:
 		meshes[key] = load("res://models/"+key+".obj")
-	materials.dice = material("cube_texture_1.png",0.55,0.0,0.36)
-	materials.coin = material("coin_texture_1.png",0.66,0.50,1.12)
+	materials.dice = material("cube",0.53,0.0,0.92)
+	materials.coin = material("coin",0.68,0.82,1.55)
 	materials.table = $Table/MeshInstance3D.material_override
 	materials.candle = wax
 	var board = ShaderMaterial.new()
 	board.shader = preload("res://shaders/classic_table.gdshader")
-	board.set_shader_parameter("wood",materials.table.get_shader_parameter("surface"))
+	board.set_shader_parameter("wood",preload("res://assets/table_texture_1.png"))
 	classic_materials.table = board
 	shadow_material = board.duplicate()
 	shadow_material.set_shader_parameter("projected",true)
 	for key in ["candle","coin","dice"]:
 		var flat = StandardMaterial3D.new()
-		flat.albedo_texture = materials[key].get_shader_parameter("surface")
+		flat.albedo_texture = preload("res://assets/wax_texture_1.png") if key == "candle" else materials[key].get_shader_parameter("surface")
 		flat.roughness = 0.85
 		flat.cull_mode = BaseMaterial3D.CULL_DISABLED
 		classic_materials[key] = flat
@@ -77,10 +82,9 @@ func _ready():
 	get_tree().auto_accept_quit = false
 	get_window().close_requested.connect(quit_game)
 	add_contact($Candle,2.0,1.65)
+	# The classic projection keeps the original silhouette even when the visible mesh changes.
 	add_projection($Candle/MeshInstance3D)
-	$Table/MeshInstance3D.material_override.set_shader_parameter("candle", Vector2($Candle.position.x,$Candle.position.z))
-	var stream = music.stream as AudioStreamOggVorbis
-	if stream != null: stream.loop = true
+	materials.table.set_shader_parameter("candle",flame.position)
 	config.load("user://settings.cfg")
 	lang = str(config.get_value("game","language",lang))
 	if lang not in ["ru","en"]: lang = "en"
@@ -112,6 +116,7 @@ func set_classic(enabled: bool):
 			fire_frames.append(load(A+"fire1_%02d.png"%i))
 	var style = classic_materials if classic else materials
 	$Table/MeshInstance3D.material_override = style.table
+	$Candle/MeshInstance3D.mesh = preload("res://models/candle.obj") if classic else preload("res://models/candle_modern.obj")
 	$Candle/MeshInstance3D.material_override = style.candle
 	$Candle/Contact.visible = not classic
 	for body in dice + coins:
@@ -127,15 +132,21 @@ func set_classic(enabled: bool):
 	update_candle()
 
 func update_candle():
-	flame.visible = not dark
 	$Flame/ClassicFire.visible = classic
-	if classic:
-		$Flame/ClassicFire.texture = fire_frames[int(clock*13)%25]
 	$Flame/Fire.visible = not classic
 	$Flame/Halo.visible = not classic
-	$Flame/Fire.emitting = not dark and not classic
+	if classic:
+		flame_level = 0.0 if dark else 1.0
+		flame.visible = not dark
+		$Flame/ClassicFire.texture = fire_frames[int(clock*13)%25]
+		$Flame/Fire.emitting = false
+		$CandleLight.visible = false
+	else:
+		$Flame/Fire.mesh.material.set_shader_parameter("wick_tip",$Flame/Fire.global_position)
+		update_flame(0.0)
+	for quad in contacts.values():
+		quad.material.set_shader_parameter("lit",not dark)
 	$ClassicLight.visible = not dark and classic
-	$CandleLight.visible = not dark and not classic
 	shadow_material.set_shader_parameter("source_position",candle_light.position)
 	$Candle/MeshInstance3D/Projection.visible = classic and not dark
 	for body in dice + coins:
@@ -143,22 +154,26 @@ func update_candle():
 			body.get_node("Surface/Projection").visible = classic and not dark
 	die_faces.set_candle_lit(not dark)
 
-func material(file: String, gloss: float, metal: float, relief: float) -> ShaderMaterial:
+func material(kind: String, gloss: float, metal: float, relief: float) -> ShaderMaterial:
 	var m = ShaderMaterial.new()
 	m.shader = preload("res://shaders/surface.gdshader")
-	m.set_shader_parameter("surface",load(A+file))
+	m.set_shader_parameter("surface",tex(kind+"_texture_1.png"))
+	m.set_shader_parameter("relief_map",tex(kind+"_relief.png"))
 	m.set_shader_parameter("gloss",gloss)
 	m.set_shader_parameter("metal",metal)
 	m.set_shader_parameter("relief",relief)
 	return m
 
-func add_contact(body: Node3D, rest_height: float, radius: float):
-	var key = Vector2(rest_height, radius)
+func add_contact(body: Node3D, rest_height: float, radius: float, die := false):
+	var key = Vector3(rest_height,radius,float(die))
 	if not contacts.has(key):
 		var mat = ShaderMaterial.new()
 		mat.shader = preload("res://shaders/contact.gdshader")
 		mat.set_shader_parameter("rest_height",rest_height)
 		mat.set_shader_parameter("radius",radius)
+		mat.set_shader_parameter("die",die)
+		mat.set_shader_parameter("lit",not dark)
+		mat.set_shader_parameter("source_position",flame.position)
 		var quad = QuadMesh.new()
 		quad.material = mat
 		contacts[key] = quad
@@ -167,7 +182,7 @@ func add_contact(body: Node3D, rest_height: float, radius: float):
 	shade.visible = not classic
 	shade.mesh = contacts[key]
 	shade.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	shade.extra_cull_margin = 4.0
+	shade.extra_cull_margin = 7.0
 	body.add_child(shade)
 
 func add_projection(surface: MeshInstance3D):
@@ -204,21 +219,37 @@ func update_menu_camera():
 	camera.position = MENU_FOCUS + Vector3(8*cos(clock*0.1),6,8*sin(clock*0.1))
 	camera.look_at(MENU_FOCUS)
 
+func update_flame(delta: float):
+	# Reverse in place on a second click, without restarting the particles.
+	flame_level = move_toward(flame_level,0.0 if dark else 1.0,delta/(0.24 if dark else 0.36))
+	var level := smoothstep(0.0,1.0,flame_level)
+	var intensity := level * (1.0 + 0.035*sin(clock*17) + 0.018*sin(clock*31))
+	var active := level > 0.0
+	flame.visible = active
+	candle_light.visible = active
+	candle_light.light_energy = flame_energy*intensity
+	$Flame/Fire.emitting = active
+	$Flame/Fire.mesh.material.set_shader_parameter("level",level)
+	$Flame/Halo.scale = Vector3.ONE * maxf(0.001,intensity)
+	materials.table.set_shader_parameter("heat",level)
+	wax.set_shader_parameter("heat",intensity)
+	wax.set_shader_parameter("melt",melt)
+
 func _process(delta):
 	clock += delta
 	# Preserve the original 25-frame flicker cadence independently of the particles.
 	var frame = int(clock*13)%25
-	if candle_light.visible and frame%3 == 0:
+	# Only invalidate the HD shadow map once per flicker step.
+	if candle_light.visible and frame%3 == 0 and (classic or frame != last_light_frame):
 		candle_light.position = flame.position + Vector3(light_offset(),light_offset(),light_offset())
 		if classic: shadow_material.set_shader_parameter("source_position",candle_light.position)
+	last_light_frame = frame
+	melt = move_toward(melt,0.0 if dark else 1.0,delta/COOL_SECONDS if dark else delta*1.5)
 	if classic:
 		$Flame/ClassicFire.texture = fire_frames[frame]
 		candle_light.light_energy = 3.8+0.12*sin(clock*17)+0.07*sin(clock*31)
 	else:
-		var intensity = 1.0 + 0.035*sin(clock*17) + 0.018*sin(clock*31)
-		candle_light.light_energy = flame_energy*intensity
-		$Flame/Halo.scale = Vector3.ONE * intensity
-		wax.set_shader_parameter("heat",0.0 if dark else intensity)
+		update_flame(delta)
 	if state == "menu":
 		update_menu_camera()
 
@@ -308,7 +339,7 @@ func make_die(pos: Vector3) -> RigidBody3D:
 	add_child(b)
 	collision(b,dice_shape)
 	visual(b,"dice")
-	add_contact(b,0.5,1.03)
+	add_contact(b,0.5,1.03,true)
 	return b
 
 func make_coin_shape() -> ConvexPolygonShape3D:
@@ -390,19 +421,8 @@ func roll_settled() -> bool:
 		if not die.sleeping: return false
 	return true
 
-func resolve_balanced_die() -> bool:
-	for die in dice:
-		var up = die.global_basis.inverse() * Vector3.UP
-		var heights = [absf(up.x),absf(up.y),absf(up.z)]
-		heights.sort()
-		if heights[2]-heights[1] < 0.06:
-			# Two faces are effectively tied. Give just this die a small
-			# bounce and let the simulation decide which face ends up on top.
-			die.sleeping = false
-			die.linear_velocity = Vector3.UP*2.5
-			die.angular_velocity = Vector3(randf_range(-2,2),0,randf_range(-2,2))
-			return true
-	return false
+# Hold the natural resting pose briefly before revealing the result.
+const ROLL_REST_SECONDS = 0.25
 
 func roll(who: int, indices: Array, token: int):
 	clear_bodies(dice)
@@ -424,16 +444,13 @@ func roll(who: int, indices: Array, token: int):
 		b.angular_velocity = axis*randf_range(6,11)
 		dice.append(b)
 	var still = 0.0
-	while true:
+	while still < ROLL_REST_SECONDS:
 		await get_tree().physics_frame
 		if token != generation: return
-		if not roll_settled():
+		if roll_settled():
+			still += get_physics_process_delta_time()
+		else:
 			still = 0.0
-			continue
-		still += get_physics_process_delta_time()
-		if still < 0.15: continue
-		if not resolve_balanced_die(): break
-		still = 0.0
 	if hands[who].is_empty(): hands[who] = [0,0,0,0,0]
 	for i in range(indices.size()): hands[who][indices[i]] = top_value(dice[i])
 	hands[who].sort()
@@ -489,9 +506,10 @@ func finish():
 	refresh()
 func tex(file: String) -> Texture2D:
 	return load(A+file)
-func picture(file: String, p: Vector2, s: Vector2):
+func picture(texture: Texture2D, p: Vector2, s: Vector2):
 	var t = TextureRect.new()
-	t.texture = tex(file)
+	t.texture = texture
+	if texture is AtlasTexture: t.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	t.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	t.position = p
 	t.size = s
@@ -500,6 +518,8 @@ func picture(file: String, p: Vector2, s: Vector2):
 	return t
 func image_button(file: String, p: Vector2, s: Vector2, action: Callable, locked: bool=false, hover: String="", lockfile: String=""):
 	var t = texture_button(tex(file),p,s,action,locked)
+	if not classic and file == "button_exit_1.png":
+		t.material = preload("res://assets/hd_controls.tres")
 	if hover != "": t.texture_hover = tex(hover)
 	if lockfile != "": t.texture_disabled = tex(lockfile)
 	return t
@@ -511,12 +531,13 @@ func texture_button(texture: Texture2D, p: Vector2, s: Vector2, action: Callable
 	t.position = p
 	t.size = s
 	t.disabled = locked
-	t.pressed.connect(action)
+	# Refresh replaces the controls. Let touch dispatch finish before removing them.
+	t.pressed.connect(action,CONNECT_DEFERRED)
 	ui.add_child(t)
 	return t
 func bitmap_label(file: String, p: Vector2, s: Vector2):
 	var origin = p.round()
-	var t = picture("labels/"+file+".png",origin,(p+s).round()-origin)
+	var t = picture(tex("labels/"+file+".png"),origin,(p+s).round()-origin)
 	t.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	return t
 func menu_button(index: int,p: Vector2,s: Vector2,action: Callable):
@@ -540,11 +561,10 @@ func classic_face(value: int, marked: bool) -> AtlasTexture:
 
 func hand_button(value: int, index: int, panel: Rect2, locked: bool, marked: bool):
 	var center = panel.position + panel.size * Vector2(SLOT_X[index]/256.0,0.5)
-	var size = Vector2.ONE * roundf(panel.size.y*0.75)
+	var size = Vector2.ONE * (roundf(panel.size.y*0.75) + 2.0)
 	var face = die_faces.faces[value-1]
 	if classic:
 		face = classic_face(value,marked)
-		size += Vector2.ONE*2
 	var button = texture_button(face,center-size*0.5,size,swap.bind(index),locked)
 	if classic: button.material = hand_material
 	button.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
@@ -578,9 +598,11 @@ func toolbar(width: float, side: float, y: float):
 			save_settings()
 			refresh(),false,"button_music_active_1.png")
 	else:
-		image_button("button_exit_1.png",last,size,menu.call_deferred,false,"button_exit_active_1.png")
+		image_button("button_exit_1.png",last,size,menu,false,"button_exit_active_1.png")
 
 func layout_table(view: Vector2):
+	# A single shadow map can cover the whole play area, even in portrait.
+	$WindowLight.directional_shadow_max_distance = 20.0 if state == "menu" else 38.0
 	if state == "menu": return
 	var aspect = view.x/view.y
 	camera.position = Vector3(18,12,8)
@@ -596,6 +618,7 @@ func layout_table(view: Vector2):
 	# Blend through near-square sizes so resizing never snaps the view.
 	var wide = smoothstep(1.0,4.0/3.0,aspect)
 	camera.position = (target+back*distance).lerp(camera.position,wide)
+	$WindowLight.directional_shadow_max_distance = maxf(38.0,camera.position.distance_to(target)+15.0)
 	camera.look_at(target.lerp(Vector3(0,0,4),wide))
 
 func refresh():
@@ -622,7 +645,7 @@ func refresh():
 			# Leave the top-right icons clear of the centered menu on narrow screens.
 			k = minf(k,(tip-2*side-0.01*v.y)/menu_height)
 		var top = (tip-menu_height*k)*0.5
-		menu_button(0,Vector2(v.x/2-150*k,top),Vector2(300,65)*k,new_game.call_deferred)
+		menu_button(0,Vector2(v.x/2-150*k,top),Vector2(300,65)*k,new_game)
 		if not OS.has_feature("web"):
 			menu_button(1,Vector2(v.x/2-150*k,top+70*k),Vector2(300,65)*k,quit_game)
 		return
@@ -630,14 +653,18 @@ func refresh():
 	for who in range(2):
 		var y = v.y-96*k if who==0 else 0.0
 		var panel = Rect2(Vector2(0,y),Vector2(432,96)*k)
-		picture("box_texture_1.png",panel.position,panel.size)
+		# The HD atlas margins align its plank seams inside the classic frame.
+		var box = tex("box_texture_1.png") if classic else preload("res://assets/box_texture_hd.tres")
+		picture(box,panel.position,panel.size)
 		for i in range(hands[who].size()):
 			var marked = who==0 and i in selected and state=="swap"
 			if hands[who][i]>0 and not (who == rolling_who and i in rolling_indices):
 				hand_button(hands[who][i],i,panel,who!=0 or state!="swap",marked)
-		picture("frame_texture_1.png",panel.position,panel.size)
-		picture("coin_texture_1.png",Vector2(440*k,y+8*k),Vector2(32,32)*k)
-		picture("rate.png",Vector2(436*k,y+46*k),Vector2(40,40)*k)
+		var frame = picture(tex("frame_texture_1.png"),panel.position,panel.size)
+		if not classic:
+			frame.material = preload("res://assets/frame_texture_hd.tres")
+		picture(tex("coin_texture_1.png") if classic else die_faces.coin,Vector2(440*k,y+8*k),Vector2(32,32)*k)
+		picture(tex("rate.png") if classic else die_faces.pile,Vector2(436*k,y+46*k),Vector2(40,40)*k)
 		bitmap_label("count"+str(money[who]),Vector2(474*k,y+11.5*k),Vector2(58,25)*k)
 		bitmap_label("count"+str(bets[who]),Vector2(474*k,y+53.5*k),Vector2(58,25)*k)
 	image_button("button_rate_1.png",Vector2(v.x-224*actions,v.y-offset-96*actions),Vector2(96,96)*actions,bet,state!="bet","button_rate_active_1.png","button_rate_lock_1.png")
@@ -645,7 +672,7 @@ func refresh():
 	if state == "result":
 		var s = Vector2(4,3)*minf(v.x/4.0,(v.y-2.0*(offset+128*actions))/3.0)
 		var p = (v-s)/2
-		image_button("final_texture_1.png",p,s,throw_pressed)
+		image_button("final_texture_1.png" if classic else "final_texture_hd.png",p,s,throw_pressed)
 		bitmap_label(lang+"_result"+str(result_index),p+Vector2(s.x*0.19,s.y*0.24),Vector2(s.x*0.62,s.y*0.16))
 		bitmap_label(lang+"_combo"+str(result_combos[0]),p+Vector2(s.x*0.2,s.y*0.41),Vector2(s.x*0.6,s.y*0.065))
 		bitmap_label("vs",p+Vector2(s.x*0.4,s.y*0.48),Vector2(s.x*0.2,s.y*0.055))

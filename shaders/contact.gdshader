@@ -1,19 +1,35 @@
 shader_type spatial;
 render_mode unshaded, cull_disabled, blend_mix, depth_draw_never, shadows_disabled;
+
 uniform float rest_height;
 uniform float radius;
+uniform vec3 source_position;
+uniform bool die;
+uniform bool lit;
 varying float strength;
+varying vec2 delta;
+varying vec2 tail;
+
 void vertex() {
-	// Project onto the tabletop independently of the body's spin.
 	vec3 center = MODEL_MATRIX[3].xyz;
-	float gap = max(center.y - rest_height, 0.0);
-	strength = 1.0 - smoothstep(0.0, 1.2, gap);
-	vec3 point = vec3(center.x, 0.008, center.z);
-	point.xz += VERTEX.xy * (radius + gap * 0.4) * 2.0;
-	POSITION = PROJECTION_MATRIX * VIEW_MATRIX * vec4(point, 1.0);
+	float gap = max(center.y-rest_height,0.0);
+	strength = 1.0-smoothstep(0.0,1.2,gap);
+	// Extend the contact patch away from the flame for a soft penumbra.
+	tail = vec2(0.0);
+	if (die && lit) {
+		tail = (center.xz-source_position.xz) * (0.8/(source_position.y-0.8));
+	}
+	delta = 0.5*tail + VERTEX.xy*(vec2(2.0*radius+0.8*gap)+abs(tail));
+	vec3 point = vec3(center.x+delta.x,0.012,center.z+delta.y);
+	POSITION = PROJECTION_MATRIX * VIEW_MATRIX * vec4(point,1.0);
 }
+
 void fragment() {
-	float d = length(UV * 2.0 - 1.0);
-	ALBEDO = vec3(0.023, 0.012, 0.01);
-	ALPHA = strength * 0.73 * (1.0 - smoothstep(0.28, 1.0, d));
+	float d = length(delta)/radius;
+	float contact = 0.78*(1.0-smoothstep(0.34,1.0,d));
+	float t = clamp(dot(delta,tail)/max(dot(tail,tail),0.001),0.0,1.0);
+	float distance_to_axis = length(delta-t*tail);
+	float soft = 0.33*(1.0-smoothstep(0.34,0.93,distance_to_axis))*(1.0-0.4*t);
+	ALBEDO = vec3(0.023,0.012,0.01);
+	ALPHA = strength*max(contact,soft*min(length(tail),1.0));
 }
