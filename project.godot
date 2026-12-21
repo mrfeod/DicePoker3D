@@ -38,6 +38,7 @@ common/physics_ticks_per_second=120
 lights_and_shadows/positional_shadow/soft_shadow_filter_quality.mobile=2
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
+textures/webp_compression/lossless_compression_factor=100.0
 textures/vram_compression/import_etc2_astc=true
 anti_aliasing/quality/msaa_3d=1
 anti_aliasing/quality/msaa_3d.mobile=0

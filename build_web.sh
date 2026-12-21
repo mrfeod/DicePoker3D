@@ -30,7 +30,10 @@ mkdir -p "$OUTPUT"
 "$GODOT" --headless --path "$PWD" \
     --export-release "Web" "$OUTPUT/index.html"
 
-cp web/icons/*.png web/manifest.webmanifest "$OUTPUT/"
+# Godot re-encodes the splash on export. Keep the losslessly optimized PNG.
+cp assets/boot.png "$OUTPUT/index.png"
+cp web/icons/{favicon,apple-touch-icon,skull-144,skull-192,skull-512}.png \
+    web/manifest.webmanifest "$OUTPUT/"
 
 # Verify output
 test -s "$OUTPUT/index.html"
