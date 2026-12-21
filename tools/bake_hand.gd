@@ -48,7 +48,7 @@ func bake():
 		mat.set_shader_parameter("hand_bake",true)
 		mat.set_shader_parameter("window_scale",1.0)
 		mat.set_shader_parameter("window_dir",window_light.basis.z)
-		mat.set_shader_parameter("candle_source",candle.basis.z)
+		mat.set_shader_parameter("bake_direction",candle.basis.z)
 	for job in jobs:
 		var kind = job.get_slice("_",0)
 		var lit = not job.ends_with("_unlit")

@@ -7,7 +7,20 @@ func run():
 	var game = load("res://Main.tscn").instantiate()
 	root.add_child(game)
 	game.music.stop()
+	game.set_classic(true)
+	var classic_die = game.make_die(Vector3(0,0.5,0))
+	var jitter = []
+	for fps in [30,60,144]:
+		game.flicker_rng.seed = 417
+		game.flicker_elapsed = 0.0
+		for tick in fps: game._process(1.0/fps)
+		jitter.append(game.candle_light.position)
+	if jitter[0] != jitter[1] or jitter[1] != jitter[2] or jitter[0] == game.flame.position:
+		return fail("Classic flicker depends on rendering FPS")
 	game.set_classic(false)
+	if classic_die.get_node("Contact").mesh.material.get_shader_parameter("source_position") != game.flame.position:
+		return fail("Contact shadow retained classic flame height")
+	classic_die.free()
 	game.refresh()
 	await process_frame
 	var fire = game.get_node("Flame/Fire")
@@ -81,11 +94,16 @@ func run():
 		return fail("Classic candle must keep the original wax")
 	if game.materials.candle.shader != preload("res://shaders/wax.gdshader"):
 		return fail("Modern candle must use solid wax")
-	if not game.wax.get_shader_parameter("grain_map"):
-		return fail("Missing HD wax grain")
+	for param in ["detail_map","transmission_map"]:
+		var baked = game.wax.get_shader_parameter(param)
+		if not baked or baked.get_size() != Vector2(512,512):
+			return fail("Missing baked wax " + param)
 	var window_map = game.wax.get_shader_parameter("window_map")
 	if window_map != preload("res://assets/wax_window.png") or window_map.get_size() != Vector2(2048,2048):
 		return fail("Missing 2K baked candle lighting")
+	var bounce = game.wax.get_shader_parameter("bounce_map")
+	if bounce != preload("res://assets/wax_bounce.png") or bounce.get_size() != Vector2(512,512):
+		return fail("Missing baked wax ambient and reflected light")
 	var window = game.get_node("WindowLight")
 	var sun = candle.global_basis.inverse() * window.global_basis.z
 	var expected_sun = Basis.from_euler(Vector3(-0.73,-0.65-0.872665,0)).z
@@ -112,9 +130,19 @@ func run():
 	cache.sync([test_die],[],true)
 	if not cache.active or cache.draws != draws or cache.batches[0].visible_instance_count != 2:
 		return fail("Stationary die must reuse both shadow views")
+	for frame in 8:
+		cache.tick([test_die],[])
+	if not cache.cached or cache.table_draws != 1:
+		return fail("Resting shadows must be filtered once")
+	cache.invalidate()
+	cache.tick([test_die],[])
+	if not cache.cached or cache.draws != draws or cache.table_draws != 1:
+		return fail("Sleep without movement must preserve cached shadows")
+	test_die.freeze = true
 	test_die.position.y += 1.0
-	cache.sync([test_die],[],true)
-	if cache.draws != draws+1:
+	test_die.get_node("Surface").force_update_transform()
+	cache.tick([test_die],[])
+	if cache.cached or cache.draws != draws+1:
 		return fail("Moving die must refresh shadow views")
 	cache.sync([],[],true)
 	test_die.free()
@@ -126,11 +154,9 @@ func run():
 		var motion = previous_light.distance_to(game.candle_light.position)
 		if motion <= 0.0 or motion > 0.004:
 			return fail("HD flame shadow stalled or jumped")
-		if game.materials.table.get_shader_parameter("candle") != game.candle_light.position:
-			return fail("Table shadow detached from flame")
-		for mat in game.dice_materials + [game.materials.coin]:
-			if mat.get_shader_parameter("candle_source") != game.candle_light.position:
-				return fail("Piece shadow detached from flame")
+		var pos = game.candle_light.position
+		if game.hd_flame != Vector4(pos.x,pos.y,pos.z,game.contact_level):
+			return fail("Shared light detached from flame")
 	for lit in [false,true]:
 		var click = InputEventMouseButton.new()
 		click.button_index = MOUSE_BUTTON_LEFT
@@ -142,7 +168,7 @@ func run():
 			return fail("Missing flame transition")
 		if game.contact_level <= 0.0 or game.contact_level >= 1.0:
 			return fail("Contact shadow did not fade with the flame")
-		for mat in [game.materials.coin,game.die_faces.icons,game.die_faces.frame,game.die_faces.backing]+game.dice_materials:
+		for mat in [game.die_faces.icons,game.die_faces.frame,game.die_faces.backing]:
 			if not is_equal_approx(mat.get_shader_parameter("flame_level"),game.contact_level):
 				return fail("HD coins, hand and pip highlights must fade with the flame")
 		if not lit:
@@ -180,7 +206,7 @@ func run():
 			if game.wax.get_shader_parameter("melt") != 0.0:
 				return fail("Wax did not solidify")
 		await process_frame
-		if fire.emitting != lit or game.flame.visible != lit or game.candle_light.visible != lit:
+		if fire.is_visible_in_tree() != lit or game.flame.visible != lit or game.candle_light.visible != lit:
 			return fail("Flame and light out of sync")
 		if not game.get_node("WindowLight").visible or game.get_node("WindowLight").light_energy <= 0.0:
 			return fail("Window light must stay on in HD")
@@ -188,7 +214,7 @@ func run():
 			return fail("Hand lighting out of sync")
 		if (game.wax.get_shader_parameter("heat") > 0.0) != lit:
 			return fail("Wax glow out of sync")
-		if (game.materials.table.get_shader_parameter("heat") > 0.0) != lit:
+		if (game.hd_flame.w > 0.0) != lit:
 			return fail("Table glow out of sync")
 		if not lit:
 			game.set_classic(true)
@@ -292,6 +318,19 @@ func run():
 		return fail("Coins still moving after impact")
 	game.next_round()
 	await process_frame
+	# The same pose must tip the same way without consuming the next roll.
+	var edge_basis = Basis(Vector3.BACK,PI/4)
+	seed(113)
+	var next_random = randf()
+	seed(113)
+	var balance_shift = game.balance_offset(edge_basis)
+	if randf() != next_random or not balance_shift.is_equal_approx(game.balance_offset(edge_basis)):
+		return fail("Balancing must be independent of the roll RNG")
+	for degrees in [44.0,46.0]:
+		var lean = Basis(Vector3.BACK,deg_to_rad(degrees))
+		var world_offset = lean * game.balance_offset(lean)
+		if not is_zero_approx(world_offset.y) or world_offset.x*(45.0-degrees) <= 0:
+			return fail("Balance shift must follow the existing lean")
 	# A slow, awake die used to pass the speed check and the 12 s timeout.
 	game.roll(0,[0],game.generation)
 	var balanced = game.dice[0]
@@ -308,6 +347,8 @@ func run():
 	balanced.rotation = Vector3(0,0,PI/4)
 	await physics_frame
 	balanced.sleeping = true
+	if game.roll_settled():
+		return fail("Sleeping die on an edge accepted as settled")
 	var pose = balanced.transform
 	await create_timer(0.18).timeout
 	if game.rolling_who != 0 or not balanced.sleeping or not balanced.transform.is_equal_approx(pose):
@@ -317,9 +358,58 @@ func run():
 	await create_timer(1.9).timeout
 	if game.rolling_who != 0:
 		return fail("Scored before the pending coin drop")
-	await create_timer(4.0).timeout
-	if game.rolling_who != -1 or game.hands[0].back() != game.top_value(balanced):
+	var shifted = false
+	for tick in 720:
+		await physics_frame
+		if balanced.center_of_mass_mode == RigidBody3D.CENTER_OF_MASS_MODE_CUSTOM:
+			shifted = true
+			if game.rolling_who != 0 or not is_equal_approx(balanced.center_of_mass.length(),game.MASS_SHIFT):
+				return fail("Invalid temporary mass shift")
+		if game.rolling_who == -1: break
+	if not shifted or balanced.center_of_mass_mode != RigidBody3D.CENTER_OF_MASS_MODE_AUTO or not balanced.center_of_mass.is_zero_approx():
+		return fail("Die must restore normal balance before scoring")
+	if game.rolling_who != -1 or not game.roll_settled() or game.hands[0].back() != game.top_value(balanced):
 		return fail("Did not score the final resting face")
+	game.next_round()
+	await process_frame
+	# A 35-degree die rests against the right wall and the table at once.
+	game.roll(0,[0],game.generation)
+	var leaning = game.dice[0]
+	var tilt = deg_to_rad(35.0)
+	var extent = 0.08+0.42*(sin(tilt)+cos(tilt))
+	leaning.position = Vector3(3.0-extent,extent,3)
+	leaning.rotation = Vector3(0,0,tilt)
+	leaning.linear_velocity = Vector3.ZERO
+	leaning.angular_velocity = Vector3.ZERO
+	leaning.sleeping = true
+	for tick in 900:
+		await physics_frame
+		if leaning.center_of_mass_mode != RigidBody3D.CENTER_OF_MASS_MODE_AUTO:
+			return fail("Wall removal should suffice without changing balance")
+		if game.rolling_who == -1: break
+	if game.rolling_who != -1 or game.dice[0] != leaning or not game.roll_settled():
+		return fail("Wall-supported die did not settle in place")
+	game.next_round()
+	await process_frame
+	# Repeat the same angle against a visible die instead of the wall.
+	game.roll(0,[0,1],game.generation)
+	leaning = game.dice[0]
+	leaning.position = Vector3(-extent,extent,3)
+	leaning.rotation = Vector3(0,0,tilt)
+	var support = game.dice[1]
+	support.position = Vector3(0.5,0.5,3)
+	support.rotation = Vector3.ZERO
+	for body in game.dice:
+		body.linear_velocity = Vector3.ZERO
+		body.angular_velocity = Vector3.ZERO
+		body.sleeping = false
+	for tick in 240:
+		await physics_frame
+		if leaning.center_of_mass_mode != RigidBody3D.CENTER_OF_MASS_MODE_AUTO:
+			return fail("A visible support must preserve the natural lean")
+		if game.rolling_who == -1: break
+	if game.rolling_who != -1 or not game.has_piece_support(leaning) or absf(leaning.rotation.z-tilt) > 0.03:
+		return fail("Supported die did not keep its angle")
 	game.next_round()
 	await process_frame
 	var previews = game.die_faces
@@ -401,7 +491,7 @@ func run():
 			var unlit = money_mat.get_shader_parameter("unlit")
 			if icon.get_size() != Vector2.ONE*128 or unlit.get_size() != icon.get_size() or icon == unlit:
 				return fail("Money icons need separate lit and unlit renders")
-			if game.ui.get_children().filter(func(c): return c is TextureRect and c.texture == icon and c.material == money_mat).size() != 2:
+			if game.ui.get_children().filter(func(c): return c is TextureRect and c.texture == icon and c.material == money_mat and c.texture_filter == CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS).size() != 2:
 				return fail("Money icon missing from a panel")
 		var count = 0
 		for child in game.ui.get_children():
@@ -432,6 +522,8 @@ func run():
 	for language in ["ru","en"]:
 		game.lang = language
 		game.refresh()
+		if not game.ui.get_children().any(func(c): return c is TextureButton and c.material == previews.backing):
+			return fail("HD result scroll must follow candle lighting")
 		var labels = []
 		for child in game.ui.get_children():
 			if child is TextureRect and "/labels/" in child.texture.resource_path:

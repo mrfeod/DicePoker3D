@@ -14,9 +14,9 @@ uniform float metal = 0.0;
 
 // The hand bake uses a directional key instead of the tabletop point light.
 uniform vec3 window_dir;
-uniform vec3 candle_source;
+uniform vec3 bake_direction;
+global uniform vec4 hd_flame;
 uniform bool hand_bake = false;
-uniform float flame_level = 1.0;
 varying vec3 local_window;
 varying vec3 local_candle;
 varying vec3 local_pos;
@@ -24,7 +24,7 @@ varying vec3 local_pos;
 void vertex() {
 	local_pos = VERTEX;
 	if (metal == 0.0) {
-		vec3 key = hand_bake ? candle_source : candle_source-MODEL_MATRIX[3].xyz;
+		vec3 key = hand_bake ? bake_direction : hd_flame.xyz-MODEL_MATRIX[3].xyz;
 		local_window = normalize(window_dir * mat3(MODEL_MATRIX));
 		local_candle = normalize(key * mat3(MODEL_MATRIX));
 	}
@@ -55,7 +55,7 @@ void fragment() {
 	vec3 world_normal = mat3(INV_VIEW_MATRIX)*NORMAL;
 	incoming = vec2(1.0);
 	if (!hand_bake) {
-		incoming = candle_visibility(world,candle_source.xz)*piece_light(world+0.075*world_normal,flame_level);
+		incoming = candle_visibility(world,hd_flame.xz)*piece_light(world+0.075*world_normal,hd_flame.w);
 	}
 	vec3 p = local_pos;
 	vec3 a = abs(p);
@@ -110,7 +110,7 @@ void fragment() {
 			vec3 inward = -(u*d.x+v*d.y)/max(r,0.001);
 			float arc = smoothstep(0.026-aa,0.046,r)*(1.0-smoothstep(0.047,0.059+aa,r))*pip;
 			float moon = crescent(local_window,face_normal,inward);
-			float fire = crescent(local_candle,face_normal,inward)*flame_level;
+			float fire = crescent(local_candle,face_normal,inward)*hd_flame.w;
 			EMISSION = arc*(vec3(0.15,0.18,0.22)*moon*incoming.x*window_scale + vec3(0.32,0.235,0.14)*fire*incoming.y);
 		}
 		ROUGHNESS = mix(ROUGHNESS,0.63,pip);

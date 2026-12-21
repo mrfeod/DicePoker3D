@@ -1,4 +1,4 @@
-[gd_scene load_steps=25 format=3]
+[gd_scene load_steps=26 format=3]
 
 [ext_resource type="Script" path="res://scripts/game.gd" id="1"]
 [ext_resource type="ArrayMesh" path="res://models/table.obj" id="2"]
@@ -6,8 +6,10 @@
 [ext_resource type="Texture2D" path="res://assets/table_texture_hd.png" id="4"]
 [ext_resource type="Shader" path="res://shaders/flame.gdshader" id="6"]
 [ext_resource type="Shader" path="res://shaders/wax.gdshader" id="8"]
-[ext_resource type="Texture2D" path="res://assets/wax_grain.png" id="12"]
+[ext_resource type="Texture2D" path="res://assets/wax_detail.png" id="12"]
 [ext_resource type="Texture2D" path="res://assets/wax_window.png" id="13"]
+[ext_resource type="Texture2D" path="res://assets/wax_bounce.png" id="14"]
+[ext_resource type="Texture2D" path="res://assets/wax_transmission.png" id="15"]
 [ext_resource type="Shader" path="res://shaders/wood.gdshader" id="10"]
 [ext_resource type="Shader" path="res://shaders/vignette.gdshader" id="9"]
 [ext_resource type="AudioStream" path="res://assets/back_sound.ogg" id="7"]
@@ -34,8 +36,10 @@ shader_parameter/relief_map = ExtResource("11")
 
 [sub_resource type="ShaderMaterial" id="Material_candle"]
 shader = ExtResource("8")
-shader_parameter/grain_map = ExtResource("12")
+shader_parameter/detail_map = ExtResource("12")
+shader_parameter/transmission_map = ExtResource("15")
 shader_parameter/window_map = ExtResource("13")
+shader_parameter/bounce_map = ExtResource("14")
 shader_parameter/heat = 1.0
 
 [sub_resource type="ShaderMaterial" id="Fire"]
@@ -43,10 +47,7 @@ shader = ExtResource("6")
 
 [sub_resource type="QuadMesh" id="FlameQuad"]
 material = SubResource("Fire")
-size = Vector2(0.38, 0.46)
-
-[sub_resource type="Gradient" id="Age"]
-colors = PackedColorArray(0, 0, 0, 1, 1, 1, 1, 1)
+size = Vector2(0.62, 0.98)
 
 [sub_resource type="ShaderMaterial" id="Halo"]
 shader = ExtResource("6")
@@ -107,19 +108,11 @@ offset = Vector2(0.4, 0)
 pixel_size = 0.0375
 billboard = 2
 
-[node name="Fire" type="CPUParticles3D" parent="Flame"]
+[node name="Fire" type="MeshInstance3D" parent="Flame"]
 position = Vector3(0, -0.375, 0)
 cast_shadow = 0
-amount = 64
-lifetime = 0.54
-preprocess = 0.6
 mesh = SubResource("FlameQuad")
-direction = Vector3(0, 1, 0)
-spread = 1.0
-gravity = Vector3(0, 0.65, 0)
-initial_velocity_min = 1.32
-initial_velocity_max = 1.41
-color_ramp = SubResource("Age")
+extra_cull_margin = 0.65
 
 [node name="Halo" type="MeshInstance3D" parent="Flame"]
 cast_shadow = 0

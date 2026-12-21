@@ -57,7 +57,7 @@ func run():
 	for state in ["swap","result","menu"]:
 		game.state = state
 		game.refresh()
-		for size in [Vector2i(320,568),Vector2i(390,844),Vector2i(540,600),Vector2i(768,768),Vector2i(800,600),Vector2i(1920,1080),Vector2i(1280,360)]:
+		for size in [Vector2i(320,568),Vector2i(390,844),Vector2i(540,600),Vector2i(768,768),Vector2i(800,600),Vector2i(840,600),Vector2i(1920,1080),Vector2i(1280,360)]:
 			root.size = size
 			await process_frame
 			if root.get_visible_rect().size != Vector2(size):
@@ -89,6 +89,10 @@ func run():
 					buttons.append(rect)
 			if state == "swap" and (game.selected != [1,3] or not fits(game)):
 				return fail("Invalid hand or framing at %s" % size)
+			var hit = game.flame_rect()
+			var wick = game.camera.unproject_position(game.get_node("Flame/Fire").global_position)
+			if hit.size.x < 48.0 or hit.size.y < 48.0 or not hit.has_point(wick):
+				return fail("Flame target misses the wick at %s" % size)
 			if state == "swap":
 				var click = InputEventMouseButton.new()
 				click.button_index = MOUSE_BUTTON_LEFT
@@ -148,10 +152,12 @@ func run():
 func fits(game):
 	var expected = Transform3D(Basis.IDENTITY, Vector3(18,12,8)).looking_at(Vector3(0,0,4))
 	var frame = root.get_visible_rect()
-	if frame.size.x >= frame.size.y*4.0/3.0 and not game.camera.global_transform.is_equal_approx(expected):
+	if frame.size.x >= frame.size.y*1.5 and not game.camera.global_transform.is_equal_approx(expected):
 		return false
 	if game.camera.fov != 30.0 or game.camera.get_viewport() != root: return false
 	if not frame.has_point(game.camera.unproject_position(game.flame.position)): return false
+	var rim = Vector3(5,3.9,-0.5)+game.camera.basis.x*0.8
+	if not frame.has_point(game.camera.unproject_position(rim)): return false
 	if frame.size.x <= frame.size.y:
 		for coin in game.coins:
 			if not frame.has_point(game.camera.unproject_position(coin.position)): return false

@@ -81,6 +81,28 @@ $GODOT_HEAD_INCLUDE
 const config = $GODOT_CONFIG;
 const fuse = document.getElementById('fuse');
 const burnt = document.getElementById('burnt');
+// Godot reports the track as playing even while Web Audio blocks autoplay.
+// Observe the engine's own context, restoring the constructor immediately.
+const audioKey = window.AudioContext ? 'AudioContext' : 'webkitAudioContext';
+const NativeAudioContext = window[audioKey];
+if (NativeAudioContext) {
+	window[audioKey] = class extends NativeAudioContext {
+		constructor(...args) {
+			super(...args);
+			window[audioKey] = NativeAudioContext;
+			window.diceAudio = this;
+		}
+	};
+	// Capture the state before Godot resumes audio and handles the same press.
+	function rememberAudio(event) {
+		if (event.repeat) return;
+		const audio = window.diceAudio;
+		window.diceAudioBlocked = !!audio && audio.state !== 'running';
+		if (window.diceAudioBlocked) audio.resume().catch(() => {});
+	}
+	window.addEventListener('pointerdown', rememberAudio, true);
+	window.addEventListener('keydown', rememberAudio, true);
+}
 async function start() {
 	const missing = Engine.getMissingFeatures({threads: $GODOT_THREADS_ENABLED});
 	if (missing.length) throw new Error(missing.join('\n'));

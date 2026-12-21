@@ -2,14 +2,17 @@ shader_type spatial;
 render_mode cull_disabled;
 #include "candle_shadow.gdshaderinc"
 #include "piece_shadow.gdshaderinc"
+#include "table_shadow_uv.gdshaderinc"
+uniform sampler2D table_shadow : filter_linear, repeat_disable;
+uniform bool table_cached = false;
 uniform sampler2D board_light : filter_linear_mipmap, repeat_disable;
 varying vec2 visibility_map;
 varying vec2 falloff;
 uniform sampler2D surface : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D relief_map : filter_linear_mipmap_anisotropic, repeat_enable;
-uniform vec3 candle;
+global uniform vec4 hd_flame;
 uniform vec2 candle_base;
-uniform float heat = 1.0;
+
 varying vec3 world_point;
 varying vec3 plume;
 varying float window_glint;
@@ -17,14 +20,14 @@ varying float joint_depth;
 varying float contact;
 
 void vertex() {
-	plume = (VIEW_MATRIX*vec4(candle,1.0)).xyz;
+	plume = (VIEW_MATRIX*vec4(hd_flame.xyz,1.0)).xyz;
 	world_point = (MODEL_MATRIX * vec4(VERTEX,1.0)).xyz;
 }
 
 void fragment() {
 	// Refract the boards behind the rising hot air without a screen copy.
 	vec2 offset = VERTEX.xy*(plume.z/VERTEX.z)-plume.xy;
-	float air = heat*(1.0-smoothstep(0.04,0.34,abs(offset.x))) *
+	float air = hd_flame.w*(1.0-smoothstep(0.04,0.34,abs(offset.x))) *
 		smoothstep(0.28,0.56,offset.y)*(1.0-smoothstep(0.6,1.5,offset.y));
 	vec2 uv = UV + 0.00056*air*sin(offset.y*18.0-TIME*8.0)*vec2(0.5,1.0);
 	vec3 wood = texture(surface, uv, 1.45).rgb;
@@ -52,11 +55,18 @@ void fragment() {
 	// Shade the wood itself so the contact shadow cannot slice through recessed wax.
 	vec4 baked = texture(board_light,world_point.xz/40.0+0.5);
 	falloff = baked.rg*vec2(1.28,2.0);
-	visibility_map = candle_visibility(world_point,candle.xz)*piece_light(world_point,heat);
+	vec2 shadow_uv = table_shadow_uv(world_point);
+	vec2 pieces = vec2(1.0);
+	if (table_cached && all(lessThan(abs(shadow_uv-0.5),vec2(0.499)))) {
+		pieces = texture(table_shadow,shadow_uv).rg;
+	} else if (pieces_present) {
+		pieces = piece_light(world_point,hd_flame.w);
+	}
+	visibility_map = candle_visibility(world_point,hd_flame.xz)*pieces;
 	contact = baked.b*mix(0.56,1.0,smoothstep(0.56,1.19,distance(world_point.xz,candle_base)));
 	ALBEDO = contact * wood * vec3(0.96,0.88,0.79) * (1.0 - joint_depth*0.94);
 	// Warm bounce from the translucent foot of the candle.
-	EMISSION = heat * ALBEDO * vec3(0.52,0.24,0.075) * baked.a;
+	EMISSION = hd_flame.w * ALBEDO * vec3(0.52,0.24,0.075) * baked.a;
 }
 
 void light() {
@@ -77,7 +87,7 @@ void light() {
 	if (LIGHT_IS_DIRECTIONAL) {
 		sheen += window_glint*6.0;
 	} else {
-		reflected = mix(visibility,incident,0.72*smoothstep(1.6,4.2,distance(world_point.xz,candle.xz)));
+		reflected = mix(visibility,incident,0.72*smoothstep(1.6,4.2,distance(world_point.xz,hd_flame.xz)));
 	}
 	DIFFUSE_LIGHT += radiance * nl;
 	SPECULAR_LIGHT += contact * LIGHT_COLOR * (1.0-joint_depth) * reflected * nl * fresnel * sheen * (0.12+polish) / PI;
