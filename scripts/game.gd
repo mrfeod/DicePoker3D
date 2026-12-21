@@ -259,6 +259,22 @@ func _process(delta):
 		toward_camera.y = 0.0
 		$Flame/ClassicFire.position = toward_camera.normalized() * 0.1
 
+# Touch also moves Godot's emulated mouse, which stays at the last tap.
+# Keep press feedback, but only restore hover on real mouse input.
+var touch_input := false
+
+func _input(event):
+	var touch := event is InputEventScreenTouch or event is InputEventScreenDrag
+	if not touch and not (event is InputEventMouseMotion or event is InputEventMouseButton):
+		return
+	if event.device == InputEvent.DEVICE_ID_EMULATION or touch == touch_input:
+		return
+	touch_input = touch
+	if not is_instance_valid(ui): return
+	for button in ui.get_children():
+		if button is TextureButton:
+			button.texture_hover = null if touch_input else button.texture_pressed
+
 func _unhandled_input(event):
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_ESCAPE:
@@ -520,7 +536,9 @@ func image_button(file: String, p: Vector2, s: Vector2, action: Callable, locked
 	var t = texture_button(tex(file),p,s,action,locked)
 	if not classic and file == "button_exit_1.png":
 		t.material = preload("res://assets/hd_controls.tres")
-	if hover != "": t.texture_hover = tex(hover)
+	if hover != "":
+		t.texture_pressed = tex(hover)
+		if not touch_input: t.texture_hover = t.texture_pressed
 	if lockfile != "": t.texture_disabled = tex(lockfile)
 	return t
 func texture_button(texture: Texture2D, p: Vector2, s: Vector2, action: Callable, locked: bool):
@@ -589,6 +607,7 @@ func toolbar(width: float, side: float, y: float):
 		fullscreen.position = origin-Vector2(side,0)
 		fullscreen.size = size
 		ui.add_child(fullscreen)
+		if touch_input: fullscreen.texture_hover = null
 
 	var last = Vector2(width-side,y)
 	if state == "menu":

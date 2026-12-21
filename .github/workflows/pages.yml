@@ -1,0 +1,52 @@
+name: Deploy Dice Poker 3D
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install Godot 4.5.1 and the single-threaded web template
+        working-directory: ${{ runner.temp }}
+        run: |
+          base=https://github.com/godotengine/godot-builds/releases/download/4.5.1-stable/Godot_v4.5.1-stable
+          curl -fL --retry 3 "${base}_linux.x86_64.zip" -o editor.zip
+          curl -fL --retry 3 "${base}_export_templates.tpz" -o templates.zip
+          echo '02ec53d1cc7dbb9cc6355393c61b9ab43d1244751a124f10248a4802830788cd  editor.zip' | sha256sum -c -
+          echo '1998af37f1387684e2c211cdb483daf492fc64dc6b12096bddcdca25b6910c86  templates.zip' | sha256sum -c -
+          unzip -q editor.zip
+          chmod +x Godot_v4.5.1-stable_linux.x86_64
+          echo "GODOT=$PWD/Godot_v4.5.1-stable_linux.x86_64" >> "$GITHUB_ENV"
+          templates="$HOME/.local/share/godot/export_templates/4.5.1.stable"
+          mkdir -p "$templates"
+          unzip -jq templates.zip templates/web_nothreads_release.zip -d "$templates"
+      - run: bash build_web.sh --pages
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: build/web
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment

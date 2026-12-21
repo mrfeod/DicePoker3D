@@ -29,4 +29,6 @@ func update_icon():
 	fullscreen = is_fullscreen()
 	var icon = "res://assets/button_collapse" if fullscreen else "res://assets/button_expand"
 	texture_normal = load(icon+".png")
-	texture_hover = load(icon+"_active.png")
+	var hover_enabled := texture_pressed == null or texture_hover != null
+	texture_pressed = load(icon+"_active.png")
+	if hover_enabled: texture_hover = texture_pressed

@@ -30,10 +30,16 @@ mkdir -p "$OUTPUT"
 "$GODOT" --headless --path "$PWD" \
     --export-release "Web" "$OUTPUT/index.html"
 
+cp web/icons/*.png web/manifest.webmanifest "$OUTPUT/"
+
 # Verify output
 test -s "$OUTPUT/index.html"
 test -s "$OUTPUT/index.wasm"
 test -s "$OUTPUT/index.pck"
+
+if [ "${1:-}" = "--pages" ]; then
+    exit 0
+fi
 
 cd "$OUTPUT"
 
