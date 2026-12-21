@@ -88,7 +88,9 @@ func tick(dice: Array, coins: Array):
 	# Wait for the last depth draw to finish. Avoid a second shadow pass
 	# during a throw or a transient pause at the top of a bounce.
 	quiet_frames += 1
-	if quiet_frames < 5: return
+	if quiet_frames >= 5: filter_table()
+
+func filter_table():
 	if filtered.size.x != 1024:
 		filtered.size = Vector2i(1024,1024)
 	filtered.render_target_update_mode = UPDATE_ONCE
@@ -121,6 +123,7 @@ func update_batch(index: int, bodies: Array) -> bool:
 	var count = 0
 	var dirty = false
 	for body in bodies:
+		if not body.is_inside_tree(): continue
 		var surface = body.get_node_or_null("Surface")
 		if not surface: continue
 		var pose = surface.global_transform
@@ -135,7 +138,9 @@ func update_batch(index: int, bodies: Array) -> bool:
 	previous.resize(count)
 	var batch = batches[index]
 	if batch.instance_count < count*2:
-		batch.instance_count = maxi(16,count*4)
+		# Two light views per piece. Reserve enough for the whole match
+		# during startup, so additional bets never resize the live buffer.
+		batch.instance_count = maxi(20 if index == 0 else 80,count*4)
 	batch.visible_instance_count = count*2
 	for i in count:
 		for light in 2:

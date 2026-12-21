@@ -67,6 +67,7 @@ func run():
 			var toolbar = []
 			var side = game.ui.get_node("GraphicsButton").size.x
 			for child in game.ui.get_children():
+				if not child.visible: continue
 				var rect = child.get_rect()
 				if child is TextureButton and rect.size == Vector2.ONE*side and rect.position.y < 3*side:
 					if rect.end.x != size.x or rect.position.y not in [0.0,side,2*side]:
@@ -79,6 +80,7 @@ func run():
 			toolbar_rects[size] = toolbar
 			var buttons = []
 			for child in game.ui.get_children():
+				if not child.visible: continue
 				var rect = child.get_rect()
 				if not root.get_visible_rect().grow(0.1).encloses(rect):
 					return fail("Clipped control at %s in %s" % [size,state])

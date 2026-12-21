@@ -25,8 +25,13 @@ var selected: Array = []
 var lifts := {}
 var dice: Array = []
 var coins: Array = []
+# Detached bodies have neither a physics space nor a render scenario.
+var spare_dice := []
+var spare_coins := []
+var pending_drops := {}
 var ui: Control
 var music: AudioStreamPlayer
+@onready var music_volume: float = $Music.volume_linear
 var music_enabled := true
 var music_button: TextureButton
 var web_audio
@@ -47,6 +52,8 @@ var classic_materials = {}
 var shadow_material: ShaderMaterial
 var fire_frames: Array[Texture2D] = []
 var materials = {}
+var textures := {}
+var warming_up := false
 var meshes = {}
 var lang = "ru" if OS.get_locale_language() == "ru" else "en"
 var result_index = 0
@@ -127,14 +134,21 @@ func _ready():
 	if lang not in ["ru","en"]: lang = "en"
 	music_enabled = config.get_value("game","music",true)
 	if OS.has_feature("web"):
+		# Stream the long Ogg instead of allocating full-length PCM buffers on first input.
+		music.playback_type = AudioServer.PLAYBACK_TYPE_STREAM
 		web_audio = JavaScriptBridge.get_interface("diceAudio")
 		if web_audio != null:
 			audio_changed = JavaScriptBridge.create_callback(on_audio_changed)
 			web_audio.addEventListener("statechange",audio_changed)
 	sync_music()
 	set_classic(config.get_value("game","classic",false))
+	for i in 5: spare_dice.append(build_die())
+	# Both players share a total of 40 coins.
+	for i in 40: spare_coins.append(build_coin())
 	get_viewport().size_changed.connect(refresh)
 	refresh()
+	if DisplayServer.get_name() != "headless" and not OS.get_cmdline_args().has("--script"):
+		$Startup.prepare(self)
 
 func quit_game():
 	if quitting or OS.has_feature("web"):
@@ -153,6 +167,9 @@ func save_settings():
 	config.save("user://settings.cfg")
 
 func _exit_tree():
+	for pool in [spare_dice,spare_coins]:
+		for body in pool: body.free()
+		pool.clear()
 	if web_audio != null:
 		web_audio.removeEventListener("statechange",audio_changed)
 
@@ -160,14 +177,14 @@ func on_audio_changed(_args):
 	sync_music.call_deferred()
 
 func music_icon() -> String:
-	var audible = music.playing and (web_audio == null or web_audio.state == "running")
+	var audible = music_enabled and music.playing and (web_audio == null or web_audio.state == "running")
 	return "button_music_on_1.png" if audible else "button_music_off_1.png"
 
 func sync_music():
 	# Only start the stream once Web Audio can actually play it.
-	if not music_enabled:
-		music.stop()
-	elif not music.playing and (web_audio == null or web_audio.state == "running"):
+	# Keep a running decoder and the current loop position when muted.
+	music.volume_linear = music_volume if music_enabled else 0.0
+	if music_enabled and not music.playing and (web_audio == null or web_audio.state == "running"):
 		music.play()
 	if is_instance_valid(music_button):
 		music_button.texture_normal = tex(music_icon())
@@ -185,7 +202,7 @@ func set_classic(enabled: bool):
 		update_travel(travel_duration)
 	if classic and fire_frames.is_empty():
 		for i in range(1,26):
-			fire_frames.append(load(A+"fire1_%02d.png"%i))
+			fire_frames.append(tex("fire1_%02d.png"%i))
 	var style = classic_materials if classic else materials
 	$Table/MeshInstance3D.mesh = preload("res://models/table.obj") if classic else preload("res://models/table_hd.res")
 	$Table/MeshInstance3D.material_override = style.table
@@ -193,7 +210,7 @@ func set_classic(enabled: bool):
 	$Candle/MeshInstance3D.material_override = style.candle
 	$Candle/MeshInstance3D.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if classic else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	for body in dice + coins:
-		# Coins waiting for their drop have no visual yet.
+		if not body.is_inside_tree(): continue
 		if body.has_node("Surface"):
 			var surface = body.get_node("Surface")
 			if body in dice:
@@ -405,6 +422,7 @@ func update_flame(delta: float, force := false):
 	wax.set_shader_parameter("heat",intensity)
 
 func _process(delta):
+	if warming_up: return
 	clock += delta
 	if not classic: shadows.tick(dice,coins)
 	# The classic 25-frame sprite loop plays at 13 frames per second.
@@ -481,6 +499,7 @@ func flame_rect() -> Rect2:
 	return Rect2(rect.get_center()-target*0.5,target).grow(0.5)
 
 func _unhandled_input(event):
+	if warming_up: return
 	if travelling:
 		if state != "menu" and event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
 			menu()
@@ -501,6 +520,25 @@ func _unhandled_input(event):
 			dark = not dark
 			update_candle()
 
+func recycle(body: RigidBody3D, pool: Array):
+	pending_drops.erase(body)
+	if body.is_inside_tree(): remove_child(body)
+	body.linear_velocity = Vector3.ZERO
+	body.angular_velocity = Vector3.ZERO
+	body.sleeping = false
+	if body.center_of_mass_mode == RigidBody3D.CENTER_OF_MASS_MODE_CUSTOM:
+		body.center_of_mass = Vector3.ZERO
+		body.center_of_mass_mode = RigidBody3D.CENTER_OF_MASS_MODE_AUTO
+	pool.append(body)
+
+func activate(body: RigidBody3D, mat: Material):
+	body.get_node("Surface").material_override = mat
+	body.get_node("Surface/Projection").visible = classic and not dark
+	body.get_node("Contact").visible = not classic
+	add_child(body)
+	body.reset_physics_interpolation()
+	shadows.invalidate()
+
 func clear_bodies(list: Array):
 	shadows.invalidate()
 	# Jolt can leave an entire stack asleep when its supporting die disappears.
@@ -509,7 +547,7 @@ func clear_bodies(list: Array):
 			if coin.gravity_scale != 0.0 and coin.sleeping:
 				coin.sleeping = false
 	for b in list:
-		if is_instance_valid(b): b.queue_free()
+		if is_instance_valid(b): recycle(b,spare_dice if is_same(list,dice) else spare_coins)
 	list.clear()
 func menu():
 	if state != "menu": begin_travel()
@@ -562,7 +600,7 @@ func add_wall(walls: StaticBody3D, center: Vector3, dimensions: Vector3):
 	c.position = center
 	walls.add_child(c)
 
-func make_die(pos: Vector3, slot: int = 0) -> RigidBody3D:
+func build_die() -> RigidBody3D:
 	var b = RigidBody3D.new()
 	b.gravity_scale = GRAVITY_SCALE
 	b.collision_mask = 3 | SIDE_WALL
@@ -575,14 +613,17 @@ func make_die(pos: Vector3, slot: int = 0) -> RigidBody3D:
 	b.angular_damp = 1.6
 	b.linear_damp = 0.15
 	b.continuous_cd = true
-	b.position = pos
-	add_child(b)
 	collision(b,dice_shape)
-	b.set_meta("slot",slot)
 	visual(b,"dice")
-	if not classic:
-		b.get_node("Surface").material_override = dice_materials[slot]
 	add_contact(b,0.5,1.03,true)
+	return b
+
+func make_die(pos: Vector3, slot: int = 0) -> RigidBody3D:
+	var b = build_die() if spare_dice.is_empty() else spare_dice.pop_back()
+	b.collision_mask = 3 | SIDE_WALL
+	b.transform = Transform3D(Basis.IDENTITY,pos)
+	b.set_meta("slot",slot)
+	activate(b,classic_materials.dice if classic else dice_materials[slot])
 	return b
 
 func make_coin_shape() -> ConvexPolygonShape3D:
@@ -597,8 +638,7 @@ func make_coin_shape() -> ConvexPolygonShape3D:
 	shape.margin = 0.005
 	return shape
 
-func add_coin():
-	# Space out simultaneous bets so coins never spawn inside one another.
+func build_coin() -> RigidBody3D:
 	var coin = RigidBody3D.new()
 	coin.collision_mask |= SIDE_WALL
 	coin.mass = 0.007
@@ -608,21 +648,31 @@ func add_coin():
 	coin.physics_material_override = PhysicsMaterial.new()
 	coin.physics_material_override.friction = 0.7
 	coin.physics_material_override.bounce = 0.16
+	collision(coin,coin_shape)
+	visual(coin,"coin",Vector3.ONE*COIN_SIZE)
+	add_contact(coin,COIN_SIZE*0.05,COIN_SIZE*0.76)
+	return coin
+
+func drop_coin(coin: RigidBody3D):
+	coin.gravity_scale = GRAVITY_SCALE
+	activate(coin,classic_materials.coin if classic else materials.coin)
+
+func add_coin():
+	var coin = build_coin() if spare_coins.is_empty() else spare_coins.pop_back()
 	coin.position = Vector3(randf_range(-7,-5),4+coins.size()*0.22,randf_range(-3,-1))
 	coin.rotation = Vector3(randf_range(-0.3,0.3),randf()*TAU,randf_range(-0.3,0.3))
 	coin.gravity_scale = 0.0
-	add_child(coin)
 	coins.append(coin)
 	var delay = maxf(0,next_drop-clock)
 	next_drop = clock+delay+0.12
 	if delay > 0:
-		await get_tree().create_timer(delay).timeout
-		if not is_instance_valid(coin) or coin.is_queued_for_deletion(): return
-	collision(coin,coin_shape)
-	visual(coin,"coin",Vector3.ONE*COIN_SIZE)
-	add_contact(coin,COIN_SIZE*0.05,COIN_SIZE*0.76)
-	coin.gravity_scale = GRAVITY_SCALE
-	coin.sleeping = false
+		# A cancelled bet can reuse the same body before this timer expires.
+		var timer = get_tree().create_timer(delay)
+		pending_drops[coin] = timer
+		await timer.timeout
+		if pending_drops.get(coin) != timer: return
+		pending_drops.erase(coin)
+	drop_coin(coin)
 
 func pay(who: int, amount: int):
 	money[who] -= amount
@@ -631,7 +681,9 @@ func pay(who: int, amount: int):
 func bet():
 	if state == "bet" and money[0]>0 and bets[0]<10:
 		pay(0,1)
-		refresh()
+		if not showing_menu and controls.has("Money0"):
+			controls.Money0.texture = tex("labels/count%d.png" % money[0])
+			controls.Bet0.texture = tex("labels/count%d.png" % bets[0])
 func swap(i: int):
 	if state != "swap": return
 	var was_selected = i in selected
@@ -639,7 +691,7 @@ func swap(i: int):
 		selected.erase(i)
 		money[0] += 1
 		bets[0] -= 1
-		if not coins.is_empty(): coins.pop_back().queue_free()
+		if not coins.is_empty(): recycle(coins.pop_back(),spare_coins)
 	elif money[0]>0:
 		selected.append(i)
 		pay(0,1)
@@ -788,7 +840,6 @@ func throw_pressed():
 	if state == "bet":
 		state = "rolling"
 		pay(1,mini(money[1],bets[0]))
-		refresh()
 		await roll(0,[0,1,2,3,4],token)
 		if token != generation: return
 		await get_tree().create_timer(0.45).timeout
@@ -800,13 +851,11 @@ func throw_pressed():
 		refresh()
 	elif state == "swap":
 		state = "rolling"
-		refresh()
 		await roll(0,selected.duplicate(),token)
 		if token != generation: return
 		selected.clear()
 		var ai = Rules.ai_swap(hands[1],money[1])
 		pay(1,ai.size())
-		refresh()
 		await roll(1,ai,token)
 		if token != generation: return
 		finish()
@@ -831,46 +880,67 @@ func finish():
 	state = "result"
 	refresh()
 func tex(file: String) -> Texture2D:
-	return load(A+file)
-func picture(texture: Texture2D, p: Vector2, s: Vector2):
-	var t = TextureRect.new()
+	# Retain textures across screens.
+	if not textures.has(file):
+		textures[file] = load(A+file)
+	return textures[file]
+# Each screen keeps its controls. Only change visibility when switching screens.
+var controls := {}
+var menu_visible := true
+var result_visible := false
+var menu_controls := []
+var play_controls := []
+var result_controls := []
+var lift_tweens := {}
+var classic_faces := {}
+
+func register_control(key: String, node: Control):
+	controls[key] = node
+	node.name = key
+	ui.add_child(node)
+	if key.begins_with("Menu"): menu_controls.append(node)
+	elif key.begins_with("Result"): result_controls.append(node)
+	elif key not in ["GraphicsButton","FullscreenButton"]: play_controls.append(node)
+
+func picture(key: String, texture: Texture2D, p: Vector2, s: Vector2):
+	if not controls.has(key): register_control(key,TextureRect.new())
+	var t = controls[key]
 	t.texture = texture
 	if texture is AtlasTexture: t.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	t.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	t.position = p
 	t.size = s
 	t.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	ui.add_child(t)
 	return t
-func image_button(file: String, p: Vector2, s: Vector2, action: Callable, locked: bool=false, hover: String="", lockfile: String=""):
-	var t = texture_button(tex(file),p,s,action,locked)
-	if not classic and file == "button_exit_1.png":
-		t.material = preload("res://assets/hd_controls.tres")
+func image_button(key: String, file: String, p: Vector2, s: Vector2, action: Callable, locked: bool=false, hover: String="", lockfile: String=""):
+	var t = texture_button(key,tex(file),p,s,action,locked)
+	if key == "Exit": t.material = null if classic else preload("res://assets/hd_controls.tres")
 	if hover != "":
 		t.texture_pressed = tex(hover)
 		if not touch_input: t.texture_hover = t.texture_pressed
 	if lockfile != "": t.texture_disabled = tex(lockfile)
 	return t
-func texture_button(texture: Texture2D, p: Vector2, s: Vector2, action: Callable, locked: bool):
-	var t = TextureButton.new()
+func texture_button(key: String, texture: Texture2D, p: Vector2, s: Vector2, action: Callable, locked: bool):
+	if not controls.has(key):
+		var button = TextureButton.new()
+		button.pressed.connect(action,CONNECT_DEFERRED)
+		register_control(key,button)
+	var t = controls[key]
 	t.texture_normal = texture
 	t.ignore_texture_size = true
 	t.stretch_mode = TextureButton.STRETCH_SCALE
 	t.position = p
 	t.size = s
 	t.disabled = locked
-	# Refresh replaces the controls. Let touch dispatch finish before removing them.
-	t.pressed.connect(action,CONNECT_DEFERRED)
-	ui.add_child(t)
 	return t
-func bitmap_label(file: String, p: Vector2, s: Vector2):
+func bitmap_label(key: String, file: String, p: Vector2, s: Vector2):
 	var origin = p.round()
-	var t = picture(tex("labels/"+file+".png"),origin,(p+s).round()-origin)
+	var t = picture(key,tex("labels/"+file+".png"),origin,(p+s).round()-origin)
 	t.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	return t
 func menu_button(index: int,p: Vector2,s: Vector2,action: Callable):
 	var file = "labels/"+lang+"_menu"+str(index)
-	var b = image_button(file+".png",p,s,action,false,file+"_hover.png")
+	var b = image_button("Menu"+str(index),file+".png",p,s,action,false,file+"_hover.png")
 	b.stretch_mode = TextureButton.STRETCH_KEEP_ASPECT_CENTERED
 # Horizontal centers of the five openings in the 256 x 64 frame.
 const SLOT_X = [28.6, 78.5, 128.3, 178.2, 227.9]
@@ -881,7 +951,10 @@ const CLASSIC_CENTERS = [
 ]
 
 func classic_face(value: int, marked: bool) -> AtlasTexture:
+	var key = value + (6 if marked else 0)
+	if classic_faces.has(key): return classic_faces[key]
 	var face = AtlasTexture.new()
+	classic_faces[key] = face
 	face.atlas = tex("cube_texture_lock_1.png" if marked else "cube_texture_1.png")
 	var crop = Vector2(72,54)
 	face.region = Rect2(CLASSIC_CENTERS[value-1]-crop*0.5,crop)
@@ -893,11 +966,19 @@ func hand_button(value: int, who: int, index: int, panel: Rect2, locked: bool, m
 	var face = die_faces.faces[die_ids[who][index]*6+value-1]
 	if classic:
 		face = classic_face(value,marked)
-	var button = texture_button(face,center-size*0.5,size,swap.bind(index),locked)
+	var button = texture_button("Hand%dSlot%d" % [who,index],face,center-size*0.5,size,swap.bind(index),locked)
 	button.material = hand_material if classic else die_faces.icons
 	button.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	if lift_tweens.has(button):
+		lift_tweens[button].kill()
+		lift_tweens.erase(button)
+	if button.has_node("RaisedFace"):
+		button.get_node("RaisedFace").hide()
+		button.get_node("CastShadow").hide()
+		button.self_modulate.a = 1.0
 	if not classic and not locked and (marked or index in lifts):
 		raised_face(button,index,marked)
+	return button
 
 func raised_face(button: TextureButton, index: int, marked: bool):
 	var target = float(marked)
@@ -908,48 +989,56 @@ func raised_face(button: TextureButton, index: int, marked: bool):
 	# Move only the artwork. The original button keeps its hit rectangle.
 	button.self_modulate.a = 0.0
 	var side = button.size.x
-	var shadow = Panel.new()
-	shadow.name = "CastShadow"
-	shadow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if not button.has_node("RaisedFace"):
+		var panel = Panel.new()
+		panel.name = "CastShadow"
+		panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		panel.z_index = 1
+		var box = StyleBoxFlat.new()
+		box.bg_color = Color(0.03,0.015,0.006,0.48)
+		box.shadow_color = Color(0,0,0,0.6)
+		panel.add_theme_stylebox_override("panel",box)
+		button.add_child(panel)
+		var art = TextureRect.new()
+		art.name = "RaisedFace"
+		art.material = die_faces.icons
+		art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		art.z_index = 2
+		button.add_child(art)
+	var shadow = button.get_node("CastShadow")
+	shadow.show()
 	shadow.size = button.size*0.94
 	shadow.position = button.size*0.03
-	shadow.z_index = 1
-	var style = StyleBoxFlat.new()
+	var style = shadow.get_theme_stylebox("panel")
 	style.set_corner_radius_all(roundi(side*0.16))
-	style.bg_color = Color(0.03,0.015,0.006,0.48)
-	style.shadow_color = Color(0,0,0,0.6)
 	style.shadow_size = maxi(2,roundi(side*0.12))
 	style.shadow_offset = Vector2(0.035,0.055)*side
-	shadow.add_theme_stylebox_override("panel",style)
-	button.add_child(shadow)
-	var face = TextureRect.new()
-	face.name = "RaisedFace"
+	var face = button.get_node("RaisedFace")
+	face.show()
 	face.texture = button.texture_normal
-	face.material = die_faces.icons
-	face.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	face.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	face.size = button.size
 	face.pivot_offset = button.size*0.5
-	face.z_index = 2
-	button.add_child(face)
 	var update = func(amount: float):
 		shadow.modulate.a = amount
 		face.scale = Vector2.ONE*(1.0+0.115*amount)
 		face.position = Vector2.UP*side*0.245*amount
 	update.call(start)
 	if start == target: return
-	# Preserve progress when another bet rebuilds the UI mid-animation.
+	# Preserve progress when another bet updates the UI mid-animation.
 	var tween = button.create_tween()
+	lift_tweens[button] = tween
 	tween.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	tween.tween_method(func(amount):
 		lifts[index] = amount
 		update.call(amount),start,target,0.135*absf(target-start))
 	tween.tween_callback(func():
+		lift_tweens.erase(button)
 		lifts.erase(index)
 		if not marked:
 			button.self_modulate.a = 1.0
-			face.queue_free()
-			shadow.queue_free())
+			face.hide()
+			shadow.hide())
 
 func toggle_graphics():
 	set_classic(not classic)
@@ -961,21 +1050,20 @@ func toolbar(width: float, side: float):
 	var origin = Vector2(width-side,side)
 	var size = Vector2.ONE*side
 	var icon = "button_color" if classic else "button_sepia"
-	var button = image_button(icon+".png",origin,size,toggle_graphics,false,icon+"_active.png")
-	button.name = "GraphicsButton"
+	var button = image_button("GraphicsButton",icon+".png",origin,size,toggle_graphics,false,icon+"_active.png")
 	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	if show_fullscreen:
-		var fullscreen = FullscreenButton.new()
+		if not controls.has("FullscreenButton"): register_control("FullscreenButton",FullscreenButton.new())
+		var fullscreen = controls.FullscreenButton
 		fullscreen.position = origin+Vector2(0,side)
 		fullscreen.size = size
-		ui.add_child(fullscreen)
 		if touch_input: fullscreen.texture_hover = null
 
 	var last = Vector2(width-side,0)
 	if showing_menu:
-		music_button = image_button(music_icon(),last,size,toggle_music,false,"button_music_active_1.png")
+		music_button = image_button("MenuMusic",music_icon(),last,size,toggle_music,false,"button_music_active_1.png")
 	else:
-		image_button("button_exit_1.png",last,size,menu,false,"button_exit_active_1.png")
+		image_button("Exit","button_exit_1.png",last,size,menu,false,"button_exit_active_1.png")
 
 func layout_table(view: Vector2):
 	var aspect = view.x/view.y
@@ -1006,9 +1094,13 @@ func refresh():
 		return
 	showing_menu = state == "menu"
 	if state != "swap" or classic: lifts.clear()
-	for child in ui.get_children():
-		ui.remove_child(child)
-		child.queue_free()
+	if showing_menu != menu_visible:
+		menu_visible = showing_menu
+		for item in menu_controls: item.visible = showing_menu
+		for item in play_controls: item.visible = not showing_menu
+	if result_visible != (state == "result"):
+		result_visible = state == "result"
+		for item in result_controls: item.visible = result_visible
 	var v = get_viewport().get_visible_rect().size
 	# Keep the same pixel grid for all three toolbar slots across game states.
 	var side = roundf(minf(v.y*0.094,v.x*0.16))
@@ -1036,29 +1128,32 @@ func refresh():
 		var panel = Rect2(Vector2(0,y),Vector2(432,96)*k)
 		# The HD atlas margins align its plank seams inside the classic frame.
 		var box = tex("box_texture_1.png") if classic else preload("res://assets/box_texture_hd.tres")
-		var backing = picture(box,panel.position,panel.size)
-		if not classic:
-			backing.material = die_faces.backing
-		for i in range(hands[who].size()):
+		var backing = picture("backing"+str(who),box,panel.position,panel.size)
+		backing.material = null if classic else die_faces.backing
+		for i in 5:
+			var value = hands[who][i] if i < hands[who].size() else 0
 			var marked = who==0 and i in selected and state=="swap"
-			if hands[who][i]>0 and not (who == rolling_who and i in rolling_indices):
-				hand_button(hands[who][i],who,i,panel,who!=0 or state!="swap",marked)
-		var frame = picture(tex("frame_texture_1.png"),panel.position,panel.size)
-		if not classic:
-			frame.material = die_faces.frame
-		var balance_icon = picture(tex("coin_texture_1.png") if classic else die_faces.coin,Vector2(440*k,y+8*k),Vector2(32,32)*k)
-		var bet_icon = picture(tex("rate.png") if classic else die_faces.pile,Vector2(436*k,y+46*k),Vector2(40,40)*k)
-		if not classic:
+			var slot = hand_button(maxi(1,value),who,i,panel,who!=0 or state!="swap",marked)
+			slot.visible = value > 0 and not (who == rolling_who and i in rolling_indices)
+		var frame = picture("frame"+str(who),tex("frame_texture_1.png"),panel.position,panel.size)
+		frame.material = null if classic else die_faces.frame
+		var balance_icon = picture("balance_icon"+str(who),tex("coin_texture_1.png") if classic else die_faces.coin,Vector2(440*k,y+8*k),Vector2(32,32)*k)
+		var bet_icon = picture("bet_icon"+str(who),tex("rate.png") if classic else die_faces.pile,Vector2(436*k,y+46*k),Vector2(40,40)*k)
+		if classic:
+			for icon in [balance_icon,bet_icon]:
+				icon.texture_filter = CanvasItem.TEXTURE_FILTER_PARENT_NODE
+				icon.material = null
+		else:
 			balance_icon.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 			bet_icon.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 			balance_icon.material = die_faces.coin_light
 			bet_icon.material = die_faces.pile_light
-		bitmap_label("count"+str(money[who]),Vector2(474*k,y+11.5*k),Vector2(58,25)*k)
-		bitmap_label("count"+str(bets[who]),Vector2(474*k,y+53.5*k),Vector2(58,25)*k)
+		bitmap_label("Money"+str(who),"count"+str(money[who]),Vector2(474*k,y+11.5*k),Vector2(58,25)*k)
+		bitmap_label("Bet"+str(who),"count"+str(bets[who]),Vector2(474*k,y+53.5*k),Vector2(58,25)*k)
 	var rate_pos = v-Vector2(224,96)*actions
 	if stacked: rate_pos = v-Vector2(112,224)*actions
-	image_button("button_rate_1.png",rate_pos,Vector2(96,96)*actions,bet,state!="bet","button_rate_active_1.png","button_rate_lock_1.png")
-	image_button("button_throw_1.png",v-Vector2(128,128)*actions,Vector2(128,128)*actions,throw_pressed,state not in ["bet","swap"],"button_throw_active_1.png","button_throw_lock_1.png")
+	image_button("Rate","button_rate_1.png",rate_pos,Vector2(96,96)*actions,bet,state!="bet","button_rate_active_1.png","button_rate_lock_1.png")
+	image_button("Throw","button_throw_1.png",v-Vector2(128,128)*actions,Vector2(128,128)*actions,throw_pressed,state not in ["bet","swap"],"button_throw_active_1.png","button_throw_lock_1.png")
 	if state == "result":
 		# Fit the result either between the two hands or inside the side controls.
 		var top = side*(3 if show_fullscreen else 2)
@@ -1067,13 +1162,16 @@ func refresh():
 		var inset = (v.x-2*maxf(side,128*actions))/4.0
 		var s = Vector2(4,3)*minf(minf(v.x/4.0,(v.y-256*actions)/3.0),maxf(vertical,inset))
 		var p = (v-s)/2
-		var scroll = image_button("final_texture_1.png" if classic else "final_texture_hd.png",p,s,throw_pressed)
-		if not classic: scroll.material = die_faces.backing
-		bitmap_label(lang+"_result"+str(result_index),p+Vector2(s.x*0.19,s.y*0.24),Vector2(s.x*0.62,s.y*0.16))
-		bitmap_label(lang+"_combo"+str(result_combos[0]),p+Vector2(s.x*0.2,s.y*0.41),Vector2(s.x*0.6,s.y*0.065))
-		bitmap_label("vs",p+Vector2(s.x*0.4,s.y*0.48),Vector2(s.x*0.2,s.y*0.055))
-		bitmap_label(lang+"_combo"+str(result_combos[1]),p+Vector2(s.x*0.2,s.y*0.54),Vector2(s.x*0.6,s.y*0.065))
+		var scroll = image_button("ResultScroll","final_texture_1.png" if classic else "final_texture_hd.png",p,s,throw_pressed)
+		scroll.material = null if classic else die_faces.backing
+		bitmap_label("ResultTitle",lang+"_result"+str(result_index),p+Vector2(s.x*0.19,s.y*0.24),Vector2(s.x*0.62,s.y*0.16))
+		bitmap_label("ResultFirst",lang+"_combo"+str(result_combos[0]),p+Vector2(s.x*0.2,s.y*0.41),Vector2(s.x*0.6,s.y*0.065))
+		bitmap_label("ResultVs","vs",p+Vector2(s.x*0.4,s.y*0.48),Vector2(s.x*0.2,s.y*0.055))
+		bitmap_label("ResultSecond",lang+"_combo"+str(result_combos[1]),p+Vector2(s.x*0.2,s.y*0.54),Vector2(s.x*0.6,s.y*0.065))
 		if money[0]==0 or money[1]==0:
 			var index = 0 if money[0]==0 else 1
 			for j in range(2):
-				bitmap_label(lang+"_extra"+str(index)+"_"+str(j),p+Vector2(s.x*0.2,s.y*(0.64+j*0.065)),Vector2(s.x*0.6,s.y*0.065))
+				bitmap_label("ResultExtra"+str(j),lang+"_extra"+str(index)+"_"+str(j),p+Vector2(s.x*0.2,s.y*(0.64+j*0.065)),Vector2(s.x*0.6,s.y*0.065)).show()
+		elif controls.has("ResultExtra0"):
+			controls.ResultExtra0.hide()
+			controls.ResultExtra1.hide()

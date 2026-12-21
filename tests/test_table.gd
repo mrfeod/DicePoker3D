@@ -450,7 +450,7 @@ func run():
 				if face != previews.faces[count*6+value-1] or child.material != previews.icons:
 					return fail("Wrong face for hand value")
 				var marked = count < 5 and count in selection
-				if child.has_node("RaisedFace") != marked or child.self_modulate.r != 1.0:
+				if (child.has_node("RaisedFace") and child.get_node("RaisedFace").visible) != marked or child.self_modulate.r != 1.0:
 					return fail("Incorrect raised die selection")
 				if marked:
 					var raised = child.get_node("RaisedFace")
