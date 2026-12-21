@@ -3,6 +3,13 @@ extends SceneTree
 func _initialize():
 	run.call_deferred()
 
+func press(key: Key, repeat := false):
+	var event = InputEventKey.new()
+	event.keycode = key
+	event.pressed = true
+	event.echo = repeat
+	root.push_input(event)
+
 func run():
 	for classic in [true,false]:
 		var game = load("res://Main.tscn").instantiate()
@@ -39,15 +46,22 @@ func run():
 			return fail("Warmup changed style, menu or roll sequence")
 		if game.hands != [[],[]] or game.shadows.active or game.shadows.batches[0].visible_instance_count != 0:
 			return fail("Preview pieces survived startup")
-		for file in ["labels/count40.png","button_rate_1.png","fire1_25.png","final_texture_hd.png"]:
+		for file in ["button_rate_1.png","fire1_25.png","final_texture_hd.png"]:
 			if not game.textures.has(file) or game.tex(file) == null:
 				return fail("Missing cached texture "+file)
 		game.new_game()
 		game.update_travel(10)
+		for who in 2:
+			if game.controls["Money"+str(who)].text != "x20" or game.controls["Bet"+str(who)].text != "x0":
+				return fail("Missing multiplier on balance or bet")
 		var widgets = game.ui.get_children()
 		var first_coin = game.spare_coins.back()
-		game.bet()
-		if game.ui.get_children() != widgets or game.coins.front() != first_coin or game.controls.Money0.texture != game.tex("labels/count19.png"):
+		game.controls.Throw.grab_focus()
+		press(KEY_SPACE)
+		press(KEY_SPACE,true)
+		press(KEY_1)
+		if game.state != "bet" or not game.selected.is_empty(): return fail("Bet shortcuts leaked into other actions")
+		if game.ui.get_children() != widgets or game.coins.front() != first_coin or game.controls.Money0.text != "x19" or game.controls.Bet0.text != "x1":
 			return fail("Bet rebuilt controls, missed balance update or allocated a coin")
 		for frame in 5: await process_frame
 		if game.coins.size() != 1 or game.shadows.active == classic:
@@ -63,6 +77,14 @@ func run():
 			return fail("Cancelled timer activated a reused coin")
 		await create_timer(0.35).timeout
 		if not delayed.is_inside_tree(): return fail("Reused coin never dropped")
+		for i in 12: press(KEY_SPACE)
+		if game.bets[0] != 10: return fail("Space bypassed the bet limit")
+		press(KEY_ENTER)
+		if game.state != "rolling": return fail("Enter did not start the throw")
+		game.menu()
+		await create_timer(2.5).timeout
+		if game.spare_coins.size() != 40 or not game.pending_drops.is_empty():
+			return fail("Cancelled keyboard bets left coins waiting to drop")
 		game.queue_free()
 		await process_frame
 	print("Startup and music OK")

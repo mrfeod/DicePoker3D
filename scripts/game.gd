@@ -1,5 +1,6 @@
 extends Node3D
 const FullscreenButton = preload("res://scripts/fullscreen_button.gd")
+const GameText = preload("res://scripts/game_text.gd")
 const Rules = preload("res://scripts/rules.gd")
 const A = "res://assets/"
 @onready var show_fullscreen := FullscreenButton.available()
@@ -33,7 +34,7 @@ var ui: Control
 var music: AudioStreamPlayer
 @onready var music_volume: float = $Music.volume_linear
 var music_enabled := true
-var music_button: TextureButton
+var options = preload("res://scripts/options.gd").new()
 var web_audio
 var audio_changed
 var quitting = false
@@ -140,12 +141,15 @@ func _ready():
 		if web_audio != null:
 			audio_changed = JavaScriptBridge.create_callback(on_audio_changed)
 			web_audio.addEventListener("statechange",audio_changed)
+	$Interface.add_child(options)
+	options.setup(self)
 	sync_music()
 	set_classic(config.get_value("game","classic",false))
 	for i in 5: spare_dice.append(build_die())
 	# Both players share a total of 40 coins.
 	for i in 40: spare_coins.append(build_coin())
 	get_viewport().size_changed.connect(refresh)
+	get_viewport().size_changed.connect(update_hover,CONNECT_DEFERRED)
 	refresh()
 	if DisplayServer.get_name() != "headless" and not OS.get_cmdline_args().has("--script"):
 		$Startup.prepare(self)
@@ -167,6 +171,9 @@ func save_settings():
 	config.save("user://settings.cfg")
 
 func _exit_tree():
+	# Delayed coins have left the pool but are not children yet.
+	for coin in pending_drops: coin.free()
+	pending_drops.clear()
 	for pool in [spare_dice,spare_coins]:
 		for body in pool: body.free()
 		pool.clear()
@@ -176,9 +183,11 @@ func _exit_tree():
 func on_audio_changed(_args):
 	sync_music.call_deferred()
 
-func music_icon() -> String:
-	var audible = music_enabled and music.playing and (web_audio == null or web_audio.state == "running")
-	return "button_music_on_1.png" if audible else "button_music_off_1.png"
+func choose_language(code: String):
+	lang = code
+	save_settings()
+	refresh()
+	options.layout()
 
 func sync_music():
 	# Only start the stream once Web Audio can actually play it.
@@ -186,8 +195,7 @@ func sync_music():
 	music.volume_linear = music_volume if music_enabled else 0.0
 	if music_enabled and not music.playing and (web_audio == null or web_audio.state == "running"):
 		music.play()
-	if is_instance_valid(music_button):
-		music_button.texture_normal = tex(music_icon())
+	options.music.set_pressed_no_signal(music_enabled)
 
 func toggle_music():
 	# A press that unlocks sound must not immediately mute it again.
@@ -459,7 +467,40 @@ func _process(delta):
 # Keep press feedback, but only restore hover on real mouse input.
 var touch_input := false
 
+func update_hover():
+	if not is_inside_tree() or touch_input: return
+	get_viewport().update_mouse_cursor_state()
+
+# Handle gameplay shortcuts before a previously focused button can consume Enter or Space.
+func shortcut(event: InputEventKey) -> bool:
+	if warming_up or event.alt_pressed or event.ctrl_pressed or event.meta_pressed: return false
+	var key = event.keycode
+	if key not in [KEY_L,KEY_M,KEY_G] and event.physical_keycode in [KEY_L,KEY_M,KEY_G]:
+		key = event.physical_keycode
+	if key >= KEY_KP_1 and key <= KEY_KP_5:
+		key = KEY_1 + (key - KEY_KP_1)
+	var global_key = key in [KEY_L,KEY_M,KEY_G,KEY_F11]
+	var game_key = key in [KEY_SPACE,KEY_ENTER,KEY_KP_ENTER] or (key >= KEY_1 and key <= KEY_5)
+	if not global_key and (not game_key or options.visible or state == "menu"): return false
+	if not event.pressed or event.echo: return true
+	match key:
+		KEY_M: toggle_music()
+		KEY_F11:
+			if show_fullscreen: options.fullscreen.toggle_from_key()
+		KEY_L: choose_language("ru" if lang == "en" else "en")
+		KEY_G:
+			if not travelling: toggle_graphics()
+		_:
+			if travelling: return true
+			if key == KEY_SPACE: bet()
+			elif key in [KEY_ENTER,KEY_KP_ENTER]: throw_pressed()
+			else: swap(key-KEY_1)
+	return true
+
 func _input(event):
+	if event is InputEventKey and shortcut(event):
+		get_viewport().set_input_as_handled()
+		return
 	var touch := event is InputEventScreenTouch or event is InputEventScreenDrag
 	if not touch and not (event is InputEventMouseMotion or event is InputEventMouseButton):
 		return
@@ -500,21 +541,11 @@ func flame_rect() -> Rect2:
 
 func _unhandled_input(event):
 	if warming_up: return
-	if travelling:
-		if state != "menu" and event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
-			menu()
-		return
-	if event is InputEventKey and event.pressed and not event.echo:
-		if event.keycode == KEY_ESCAPE:
-			if state == "menu":
-				quit_game()
-			else:
-				menu()
-		elif event.keycode in [KEY_SPACE,KEY_ENTER]: throw_pressed()
-		elif event.keycode == KEY_L:
-			lang = "ru" if lang == "en" else "en"
-			save_settings()
-			refresh()
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
+		if options.visible: options.dismiss()
+		elif state != "menu": menu()
+		elif not travelling: quit_game()
+	if options.visible or travelling: return
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		if flame_rect().has_point(event.position):
 			dark = not dark
@@ -682,8 +713,8 @@ func bet():
 	if state == "bet" and money[0]>0 and bets[0]<10:
 		pay(0,1)
 		if not showing_menu and controls.has("Money0"):
-			controls.Money0.texture = tex("labels/count%d.png" % money[0])
-			controls.Bet0.texture = tex("labels/count%d.png" % bets[0])
+			GameText.fit_caption(controls.Money0,GameText.count_text(money[0]),controls.Money0.size,12)
+			GameText.fit_caption(controls.Bet0,GameText.count_text(bets[0]),controls.Bet0.size,12)
 func swap(i: int):
 	if state != "swap": return
 	var was_selected = i in selected
@@ -900,7 +931,7 @@ func register_control(key: String, node: Control):
 	ui.add_child(node)
 	if key.begins_with("Menu"): menu_controls.append(node)
 	elif key.begins_with("Result"): result_controls.append(node)
-	elif key not in ["GraphicsButton","FullscreenButton"]: play_controls.append(node)
+	elif key != "GraphicsButton": play_controls.append(node)
 
 func picture(key: String, texture: Texture2D, p: Vector2, s: Vector2):
 	if not controls.has(key): register_control(key,TextureRect.new())
@@ -933,15 +964,38 @@ func texture_button(key: String, texture: Texture2D, p: Vector2, s: Vector2, act
 	t.size = s
 	t.disabled = locked
 	return t
-func bitmap_label(key: String, file: String, p: Vector2, s: Vector2):
-	var origin = p.round()
-	var t = picture(key,tex("labels/"+file+".png"),origin,(p+s).round()-origin)
-	t.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+func text_label(key: String, value: String, p: Vector2, s: Vector2, counter := false):
+	if not controls.has(key):
+		var label = Label.new()
+		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		label.clip_text = true
+		label.add_theme_font_override("font",GameText.FONT)
+		label.add_theme_color_override("font_color",Color.WHITE if counter else GameText.INK)
+		if counter:
+			label.add_theme_color_override("font_outline_color",GameText.INK)
+		register_control(key,label)
+	var t = controls[key]
+	var area = (p+s).round()-p.round()
+	GameText.fit_caption(t,value,area,12 if counter else (3 if key == "ResultTitle" else 6))
+	if counter: t.add_theme_constant_override("outline_size",maxi(1,roundi(area.y*0.05)))
+	t.position = p.round()
+	t.size = area
 	return t
+
 func menu_button(index: int,p: Vector2,s: Vector2,action: Callable):
-	var file = "labels/"+lang+"_menu"+str(index)
-	var b = image_button("Menu"+str(index),file+".png",p,s,action,false,file+"_hover.png")
-	b.stretch_mode = TextureButton.STRETCH_KEEP_ASPECT_CENTERED
+	var key = "Menu"+str(index)
+	if not controls.has(key):
+		var button = Button.new()
+		GameText.style_button(button)
+		button.pressed.connect(action,CONNECT_DEFERRED)
+		register_control(key,button)
+	var b = controls[key]
+	GameText.fit_caption(b,GameText.MENU[lang][index],s,4)
+	b.position = p
+	b.size = s
+
 # Horizontal centers of the five openings in the 256 x 64 frame.
 const SLOT_X = [28.6, 78.5, 128.3, 178.2, 227.9]
 
@@ -1046,22 +1100,18 @@ func toggle_graphics():
 	refresh()
 
 func toolbar(width: float, side: float):
-	# Show the style the player will get on the next click.
-	var origin = Vector2(width-side,side)
 	var size = Vector2.ONE*side
-	var icon = "button_color" if classic else "button_sepia"
-	var button = image_button("GraphicsButton",icon+".png",origin,size,toggle_graphics,false,icon+"_active.png")
-	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	if show_fullscreen:
-		if not controls.has("FullscreenButton"): register_control("FullscreenButton",FullscreenButton.new())
-		var fullscreen = controls.FullscreenButton
-		fullscreen.position = origin+Vector2(0,side)
-		fullscreen.size = size
-		if touch_input: fullscreen.texture_hover = null
-
+	if not controls.has("GraphicsButton"):
+		var graphics = preload("res://scripts/graphics_button.gd").new()
+		register_control("GraphicsButton",graphics)
+		graphics.setup(self)
+	var button = controls.GraphicsButton
+	button.position = Vector2(width-side,side)
+	button.size = size
+	button.layout(classic)
 	var last = Vector2(width-side,0)
 	if showing_menu:
-		music_button = image_button("MenuMusic",music_icon(),last,size,toggle_music,false,"button_music_active_1.png")
+		image_button("MenuSettings","button_music_on_1.png",last,size,options.open,false,"button_music_active_1.png")
 	else:
 		image_button("Exit","button_exit_1.png",last,size,menu,false,"button_exit_active_1.png")
 
@@ -1148,15 +1198,15 @@ func refresh():
 			bet_icon.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 			balance_icon.material = die_faces.coin_light
 			bet_icon.material = die_faces.pile_light
-		bitmap_label("Money"+str(who),"count"+str(money[who]),Vector2(474*k,y+11.5*k),Vector2(58,25)*k)
-		bitmap_label("Bet"+str(who),"count"+str(bets[who]),Vector2(474*k,y+53.5*k),Vector2(58,25)*k)
+		text_label("Money"+str(who),GameText.count_text(money[who]),Vector2(474*k,y+11.5*k),Vector2(58,25)*k,true)
+		text_label("Bet"+str(who),GameText.count_text(bets[who]),Vector2(474*k,y+53.5*k),Vector2(58,25)*k,true)
 	var rate_pos = v-Vector2(224,96)*actions
 	if stacked: rate_pos = v-Vector2(112,224)*actions
 	image_button("Rate","button_rate_1.png",rate_pos,Vector2(96,96)*actions,bet,state!="bet","button_rate_active_1.png","button_rate_lock_1.png")
 	image_button("Throw","button_throw_1.png",v-Vector2(128,128)*actions,Vector2(128,128)*actions,throw_pressed,state not in ["bet","swap"],"button_throw_active_1.png","button_throw_lock_1.png")
 	if state == "result":
 		# Fit the result either between the two hands or inside the side controls.
-		var top = side*(3 if show_fullscreen else 2)
+		var top = side*2
 		var bottom = (224 if stacked else 128)*actions
 		var vertical = (v.y-2*maxf(top,bottom))/3.0
 		var inset = (v.x-2*maxf(side,128*actions))/4.0
@@ -1164,14 +1214,14 @@ func refresh():
 		var p = (v-s)/2
 		var scroll = image_button("ResultScroll","final_texture_1.png" if classic else "final_texture_hd.png",p,s,throw_pressed)
 		scroll.material = null if classic else die_faces.backing
-		bitmap_label("ResultTitle",lang+"_result"+str(result_index),p+Vector2(s.x*0.19,s.y*0.24),Vector2(s.x*0.62,s.y*0.16))
-		bitmap_label("ResultFirst",lang+"_combo"+str(result_combos[0]),p+Vector2(s.x*0.2,s.y*0.41),Vector2(s.x*0.6,s.y*0.065))
-		bitmap_label("ResultVs","vs",p+Vector2(s.x*0.4,s.y*0.48),Vector2(s.x*0.2,s.y*0.055))
-		bitmap_label("ResultSecond",lang+"_combo"+str(result_combos[1]),p+Vector2(s.x*0.2,s.y*0.54),Vector2(s.x*0.6,s.y*0.065))
+		text_label("ResultTitle",GameText.RESULTS[lang][result_index],p+Vector2(s.x*0.19,s.y*0.24),Vector2(s.x*0.62,s.y*0.16))
+		text_label("ResultFirst",GameText.COMBOS[lang][result_combos[0]],p+Vector2(s.x*0.2,s.y*0.41),Vector2(s.x*0.6,s.y*0.065))
+		text_label("ResultVs","vs",p+Vector2(s.x*0.4,s.y*0.48),Vector2(s.x*0.2,s.y*0.055))
+		text_label("ResultSecond",GameText.COMBOS[lang][result_combos[1]],p+Vector2(s.x*0.2,s.y*0.54),Vector2(s.x*0.6,s.y*0.065))
 		if money[0]==0 or money[1]==0:
 			var index = 0 if money[0]==0 else 1
 			for j in range(2):
-				bitmap_label("ResultExtra"+str(j),lang+"_extra"+str(index)+"_"+str(j),p+Vector2(s.x*0.2,s.y*(0.64+j*0.065)),Vector2(s.x*0.6,s.y*0.065)).show()
+				text_label("ResultExtra"+str(j),GameText.EXTRA[lang][index][j],p+Vector2(s.x*0.2,s.y*(0.64+j*0.065)),Vector2(s.x*0.6,s.y*0.065)).show()
 		elif controls.has("ResultExtra0"):
 			controls.ResultExtra0.hide()
 			controls.ResultExtra1.hide()

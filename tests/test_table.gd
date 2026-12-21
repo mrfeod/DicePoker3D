@@ -425,11 +425,14 @@ func run():
 	game.state = "swap"
 	game.hands = [[1,2,3,4,5],[6,5,4,3,2]]
 	game.refresh()
-	game.swap(2)
+	var digit = InputEventKey.new()
+	digit.keycode = KEY_3
+	digit.pressed = true
+	root.push_input(digit)
 	for tick in 3: await process_frame
 	if game.lifts.get(2,0.0) <= 0.0 or game.lifts[2] >= 1.0:
 		return fail("Selection skipped the lift animation")
-	game.swap(2)
+	root.push_input(digit)
 	for tick in 12: await process_frame
 	if not game.lifts.is_empty() or not game.selected.is_empty():
 		return fail("Quick deselection left a die raised")
@@ -519,23 +522,31 @@ func run():
 	game.set_classic(false)
 	game.state = "result"
 	game.money = [0,40]
-	for language in ["ru","en"]:
-		game.lang = language
-		game.refresh()
-		if not game.ui.get_children().any(func(c): return c is TextureButton and c.material == previews.backing):
-			return fail("HD result scroll must follow candle lighting")
-		var labels = []
-		for child in game.ui.get_children():
-			if child is TextureRect and "/labels/" in child.texture.resource_path:
-				var rect = child.get_rect()
-				if not root.get_visible_rect().encloses(rect):
-					return fail("Label outside viewport")
-				for other in labels:
-					if rect.intersects(other):
-						return fail("Overlapping labels")
-				labels.append(rect)
-		if labels.size() != 10:
-			return fail("Missing labels")
+	for view in [Vector2i(320,568),Vector2i(960,540),Vector2i(1280,360)]:
+		root.size = view
+		await process_frame
+		game.result_combos = [3,6]
+		for language in ["ru","en"]:
+			game.lang = language
+			game.refresh()
+			if not game.ui.get_children().any(func(c): return c is TextureButton and c.material == previews.backing):
+				return fail("HD result scroll must follow candle lighting")
+			var labels = []
+			for child in game.ui.get_children():
+				if child is Label and child.visible:
+					var font = child.get_theme_font("font")
+					var pixels = child.get_theme_font_size("font_size")
+					if not font is FontVariation or font.base_font != game.GameText.FONT or child.text.is_empty() or font.get_string_size(child.text,HORIZONTAL_ALIGNMENT_LEFT,-1,pixels).x > child.size.x:
+						return fail("Invalid live label: "+child.text)
+					var rect = child.get_rect()
+					if not root.get_visible_rect().encloses(rect):
+						return fail("Label outside viewport")
+					for other in labels:
+						if rect.intersects(other):
+							return fail("Overlapping labels")
+					labels.append(rect)
+			if labels.size() != 10:
+				return fail("Missing labels")
 	game.queue_free()
 	await process_frame
 	print("Table OK")

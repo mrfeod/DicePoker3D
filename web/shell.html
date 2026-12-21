@@ -17,20 +17,22 @@ html, body, #canvas, #loading { margin: 0; width: 100%; height: 100%; overflow: 
 }
 /* Move composited layers while WebAssembly occupies the main thread. */
 #burn-mask { position: absolute; inset: 0; overflow: hidden; border-radius: inherit }
-#burnt, #ember-track {
+#ember-track {
 	position: absolute; inset: 0; transform: translateX(-100%);
 	transition: transform 220ms linear; will-change: transform;
 }
 #burnt {
-	background: black; border-radius: inherit;
+	position: absolute; inset: 0; background: black; border-radius: inherit;
+	/* Reveal the stationary tile without translating its weave. */
+	clip-path: inset(0 100% 0 0); transition: clip-path 220ms linear; will-change: clip-path;
 }
 #burnt::before {
 	content: ''; position: absolute; inset: 0; border-radius: inherit;
 	background: var(--rope); filter: grayscale(.8) brightness(.37);
 	clip-path: polygon(0 10%,100% 0,100% 90%,0 96%);
 }
-#burnt::after {
-	content: ''; position: absolute; inset: 0;
+#ember-track::before {
+	content: ''; position: absolute; right: 0; width: 42px; height: 100%;
 	background: linear-gradient(to left,#ffec8a,#ff6500 6px,#b52700a8 15px,transparent 42px);
 	mix-blend-mode: screen;
 	clip-path: polygon(0 0,100% 0,100% 100%,0 100%,calc(100% - 10px) 65%,calc(100% - 31px) 45%,calc(100% - 13px) 31%);
@@ -98,7 +100,8 @@ window.diceLoading = {
 	progress(value) {
 		if (value <= percent) return;
 		percent = Math.min(100, value);
-		burnt.style.transform = emberTrack.style.transform = `translateX(${percent - 100}%)`;
+		burnt.style.clipPath = `inset(0 ${100 - percent}% 0 0)`;
+		emberTrack.style.transform = `translateX(${percent - 100}%)`;
 		fuse.setAttribute('aria-valuenow', Math.round(percent));
 	},
 	finish() {

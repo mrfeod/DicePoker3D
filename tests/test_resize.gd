@@ -1,5 +1,13 @@
 extends SceneTree
 
+# Exercise real settings actions without changing the player's settings file.
+class TestSettings:
+	var values = ConfigFile.new()
+	func set_value(section, key, value): values.set_value(section,key,value)
+	func get_value(section, key): return values.get_value(section,key)
+	func save(_path: String) -> Error:
+		return OK
+
 func _initialize():
 	run.call_deferred()
 
@@ -7,8 +15,8 @@ func run():
 	var game = load("res://Main.tscn").instantiate()
 	root.add_child(game)
 	game.music.stop()
-	if not game.ui.has_node("FullscreenButton"):
-		return fail("Missing fullscreen control on desktop")
+	if game.ui.has_node("FullscreenButton") or not game.options.fullscreen.visible:
+		return fail("Fullscreen must only appear inside settings on desktop")
 	game.set_classic(true)
 	game.refresh()
 	var classic_pose = game.camera.transform
@@ -62,20 +70,20 @@ func run():
 			await process_frame
 			if root.get_visible_rect().size != Vector2(size):
 				return fail("Viewport did not resize to %s" % size)
-			if not game.ui.has_node("FullscreenButton"):
-				return fail("Missing fullscreen control")
+			if game.ui.has_node("FullscreenButton") or not game.options.fullscreen.visible:
+				return fail("Fullscreen must only appear inside settings")
 			var toolbar = []
 			var side = game.ui.get_node("GraphicsButton").size.x
 			for child in game.ui.get_children():
 				if not child.visible: continue
 				var rect = child.get_rect()
-				if child is TextureButton and rect.size == Vector2.ONE*side and rect.position.y < 3*side:
-					if rect.end.x != size.x or rect.position.y not in [0.0,side,2*side]:
+				if child is TextureButton and rect.size == Vector2.ONE*side and rect.position.y < 2*side:
+					if rect.end.x != size.x or rect.position.y not in [0.0,side]:
 						return fail("Settings must stack at the upper right")
 					toolbar.append(rect)
 				elif rect.position.y < side and rect.end.x > size.x-side:
 					return fail("Control overlaps the top settings button")
-			if toolbar.size() != 3 or toolbar != toolbar_rects.get(size, toolbar):
+			if toolbar.size() != 2 or toolbar != toolbar_rects.get(size, toolbar):
 				return fail("Toolbar moved at %s in %s" % [size,state])
 			toolbar_rects[size] = toolbar
 			var buttons = []
@@ -84,7 +92,7 @@ func run():
 				var rect = child.get_rect()
 				if not root.get_visible_rect().grow(0.1).encloses(rect):
 					return fail("Clipped control at %s in %s" % [size,state])
-				if child is TextureButton:
+				if child is BaseButton:
 					for other in buttons:
 						if rect.grow(-0.1).intersects(other):
 							return fail("Buttons overlap at %s in %s" % [size,state])
@@ -143,6 +151,54 @@ func run():
 			return fail("Long transition missed its destination")
 	if not game.camera.basis.is_equal_approx(rear):
 		return fail("Return lost the menu angle")
+	game.config = TestSettings.new()
+	var graphics = game.controls.GraphicsButton
+	if graphics.is_processing(): return fail("Flames should be still before hover")
+	graphics.mouse_entered.emit()
+	if not graphics.is_processing(): return fail("Flames did not animate on hover")
+	graphics.mouse_exited.emit()
+	if graphics.is_processing() or graphics.phase != 0.0: return fail("Hover left a moving flame")
+	var style = game.classic
+	var hotkey = InputEventKey.new()
+	hotkey.pressed = true
+	hotkey.physical_keycode = KEY_G
+	root.push_input(hotkey)
+	if style == game.classic: return fail("Physical G failed to switch graphics")
+	root.push_input(hotkey)
+	var audio = game.music_enabled
+	await click(game.controls.MenuSettings)
+	if not game.options.visible or game.ui.visible or game.music_enabled != audio:
+		return fail("Notes must open settings without toggling music")
+	var language = game.lang
+	var change = InputEventKey.new()
+	change.keycode = KEY_L
+	change.pressed = true
+	root.push_input(change)
+	if game.lang == language or not game.options.visible:
+		return fail("Language shortcut dismissed settings or did not switch")
+	await click(game.options.flags[0 if language == "ru" else 1])
+	if game.lang != language or game.config.get_value("game","language") != language:
+		return fail("Language flag failed to restore the original language")
+	await click(game.options.music)
+	if game.music_enabled == audio or game.options.music.button_pressed != game.music_enabled:
+		return fail("Music checkbox out of sync")
+	hotkey.physical_keycode = KEY_M
+	root.push_input(hotkey)
+	if game.music_enabled != audio or game.options.music.button_pressed != audio:
+		return fail("Music shortcut left checkbox out of sync")
+	game.music.stop()
+	await click(game.options.back)
+	if game.options.visible or not game.ui.visible: return fail("Back click ignored")
+	await click(game.controls.Menu0)
+	if game.state != "bet": return fail("New game click ignored")
+	game.update_travel(10)
+	game.menu()
+	game.update_travel(10)
+	await click(game.controls.MenuSettings)
+	if not game.options.visible: return fail("Could not reopen settings")
+	game._unhandled_input(escape)
+	if game.options.visible or not game.ui.visible or game.quitting:
+		return fail("Escape must dismiss settings before quitting")
 	escape.echo = true
 	game._unhandled_input(escape)
 	if game.quitting: return fail("Holding Escape quit the game")
@@ -150,6 +206,23 @@ func run():
 	game._unhandled_input(escape)
 	if not game.quitting: return fail("Escape in menu did not quit")
 	print("Resize and Escape OK")
+
+# A real click spans frames. Calling pressed.emit() misses focus-loss bugs.
+func click(button: BaseButton):
+	var point = button.get_global_rect().get_center()
+	var motion = InputEventMouseMotion.new()
+	motion.position = point
+	motion.global_position = point
+	root.push_input(motion,true)
+	for down in [true,false]:
+		var event = InputEventMouseButton.new()
+		event.position = point
+		event.global_position = point
+		event.button_index = MOUSE_BUTTON_LEFT
+		event.pressed = down
+		root.push_input(event,true)
+		await process_frame
+		await process_frame
 
 func fits(game):
 	var expected = Transform3D(Basis.IDENTITY, Vector3(18,12,8)).looking_at(Vector3(0,0,4))

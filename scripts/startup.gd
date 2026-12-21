@@ -50,7 +50,8 @@ class Fuse extends Control:
 		var h = clampf(size.y*0.0165,11,21)
 		var em = clampf(size.y*0.0155,10,19)
 		var start = Vector2((size.x-w)*0.5,size.y-maxf(16,size.y*0.06)-h)
-		var length = fraction*w
+		# Keep the texture origin and pixel density fixed as the burnt area grows.
+		var length = roundf(fraction*w)
 		var tip = start+Vector2(length,h*0.5)
 		var density = rope.get_height()/h
 		draw_texture_rect_region(rope,Rect2(start,Vector2(w,h)),Rect2(0,0,w*density,rope.get_height()),Color.WHITE,false,false)
@@ -79,7 +80,8 @@ func show_cover(game):
 	cover.color = Color.BLACK
 	add_child(cover)
 	cover.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	# The splash ships as raw PNG, without a second imported texture.
+	# Match the engine splash at full viewport size. The fuse overlays the
+	# reserved black margin and never participates in the title layout.
 	var image = Image.new()
 	if image.load_png_from_buffer(FileAccess.get_file_as_bytes("res://assets/boot.png")) == OK:
 		var title = TextureRect.new()
@@ -140,13 +142,11 @@ func prepare(game):
 	progress(0.60)
 	await RenderingServer.frame_post_draw
 
-	# Keep exported UI textures alive between control rebuilds. Yield between
-	# batches, especially on single-threaded web builds.
+	# Yield between batches, especially on single-threaded web builds.
 	var pending := PackedStringArray()
-	for folder in ["","labels/"]:
-		for file in ResourceLoader.list_directory(game.A+folder):
-			if file.ends_with(".png") and file not in ["boot.png","icon.png"]:
-				pending.append(folder+file)
+	for file in ResourceLoader.list_directory(game.A):
+		if file.ends_with(".png") and file not in ["boot.png","icon.png"]:
+			pending.append(file)
 	var start = Time.get_ticks_usec()
 	for i in pending.size():
 		game.tex(pending[i])
