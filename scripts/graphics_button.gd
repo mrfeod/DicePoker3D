@@ -13,6 +13,13 @@ func setup(game):
 	pressed.connect(game.toggle_graphics,CONNECT_DEFERRED)
 	mouse_entered.connect(func():
 		if not game.touch_input: set_process(true))
+	button_down.connect(func():
+		if game.touch_input: _process(1.0/13.0)
+		set_process(true))
+	button_up.connect(func():
+		if game.touch_input or not is_hovered(): stop_preview())
+	gui_input.connect(func(event):
+		if event is InputEventMouseMotion and not game.touch_input: set_process(true))
 	mouse_exited.connect(stop_preview)
 	visibility_changed.connect(stop_preview)
 	stop_preview()

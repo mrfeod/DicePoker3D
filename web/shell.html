@@ -8,7 +8,7 @@
 html, body, #canvas, #loading { margin: 0; width: 100%; height: 100%; overflow: hidden; background: black }
 #canvas { display: block; outline: none }
 #loading { position: fixed; inset: 0; color: white }
-#title { width: 100%; height: 100%; object-fit: contain; pointer-events: none }
+#title { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none }
 #fuse {
 	position: absolute; left: 50%; bottom: max(6%, calc(env(safe-area-inset-bottom, 0px) + 16px)); transform: translateX(-50%);
 	width: min(80vw,125vh); height: clamp(11px,1.65vh,21px);
@@ -19,17 +19,12 @@ html, body, #canvas, #loading { margin: 0; width: 100%; height: 100%; overflow: 
 #burn-mask { position: absolute; inset: 0; overflow: hidden; border-radius: inherit }
 #ember-track {
 	position: absolute; inset: 0; transform: translateX(-100%);
-	transition: transform 220ms linear; will-change: transform;
+	will-change: transform;
 }
+/* The weave is painted once on #fuse. Only the char mask changes. */
 #burnt {
-	position: absolute; inset: 0; background: black; border-radius: inherit;
-	/* Reveal the stationary tile without translating its weave. */
-	clip-path: inset(0 100% 0 0); transition: clip-path 220ms linear; will-change: clip-path;
-}
-#burnt::before {
-	content: ''; position: absolute; inset: 0; border-radius: inherit;
-	background: var(--rope); filter: grayscale(.8) brightness(.37);
-	clip-path: polygon(0 10%,100% 0,100% 90%,0 96%);
+	position: absolute; inset: 0; background: rgba(0,0,0,.68);
+	clip-path: inset(0 100% 0 0); will-change: clip-path;
 }
 #ember-track::before {
 	content: ''; position: absolute; right: 0; width: 42px; height: 100%;
@@ -44,7 +39,7 @@ html, body, #canvas, #loading { margin: 0; width: 100%; height: 100%; overflow: 
 	box-shadow: 0 0 1.8em .35em #ff63079c;
 }
 #flame {
-	overflow: hidden; position: absolute; bottom: 20%; left: 50%; width: 340%; height: 340%;
+	overflow: hidden; position: absolute; bottom: -2%; left: 74%; width: 340%; height: 340%;
 	transform-origin: bottom; transform: translateX(-50%) rotate(-15deg);
 }
 #flame::before {
@@ -89,24 +84,42 @@ $GODOT_HEAD_INCLUDE
 <noscript>JavaScript is required to play.</noscript>
 <script src="$GODOT_URL"></script>
 <script>
+// Compatibility mouse events after a tap retain the last real pointer type.
+for (const type of ['pointerdown', 'pointermove', 'pointerup']) {
+    window.addEventListener(type, event => {
+        window.diceTouch = event.pointerType !== 'mouse';
+    }, true);
+}
 const config = $GODOT_CONFIG;
 const fuse = document.getElementById('fuse');
 const burnt = document.getElementById('burnt');
 const emberTrack = document.getElementById('ember-track');
 let percent = 0;
+let target = 0;
+let previous = 0;
+function advance(now) {
+	const elapsed = Math.max(0, now - previous);
+	previous = now;
+	percent = Math.min(target, percent + elapsed * (target === 80 ? 0.025 : 0.5));
+	burnt.style.clipPath = `inset(0 ${100 - percent}% 0 0)`;
+	emberTrack.style.transform = `translateX(${percent - 100}%)`;
+	fuse.setAttribute('aria-valuenow', Math.round(percent));
+	if (percent < target) requestAnimationFrame(advance);
+	else if (percent === 100) finishWarmup();
+}
 let finishWarmup;
 const warmed = new Promise(resolve => { finishWarmup = resolve; });
 window.diceLoading = {
 	progress(value) {
-		if (value <= percent) return;
-		percent = Math.min(100, value);
-		burnt.style.clipPath = `inset(0 ${100 - percent}% 0 0)`;
-		emberTrack.style.transform = `translateX(${percent - 100}%)`;
-		fuse.setAttribute('aria-valuenow', Math.round(percent));
+		if (!Number.isFinite(value) || value <= target) return;
+		if (percent === target) {
+			previous = performance.now();
+			requestAnimationFrame(advance);
+		}
+		target = Math.min(100, value);
 	},
 	finish() {
 		this.progress(100);
-		finishWarmup();
 	}
 };
 // Godot reports the track as playing even while Web Audio blocks autoplay.
@@ -141,12 +154,9 @@ async function start() {
 	};
 	const engine = new Engine(config);
 	await Promise.all([engine.init(config.executable), engine.preloadFile(pack, pack)]);
-	// Submit the fuse animation to the compositor before synchronous scene loading.
-	burnt.style.transitionDuration = emberTrack.style.transitionDuration = '1.25s';
 	window.diceLoading.progress(80);
 	await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 	await engine.start();
-	burnt.style.transitionDuration = emberTrack.style.transitionDuration = '';
 	await warmed;
 	// Let the first real menu frame and the end of the fuse reach the screen.
 	await new Promise(resolve => setTimeout(resolve, 230));

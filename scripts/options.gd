@@ -8,18 +8,23 @@ var fullscreen := preload("res://scripts/fullscreen_button.gd").new()
 var flags := [Button.new(),Button.new()]
 var back := Button.new()
 var game
+var held: Button
 
 func setup(owner_game):
 	game = owner_game
-	mouse_filter = MOUSE_FILTER_STOP
+	mouse_filter = MOUSE_FILTER_IGNORE
 	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	for b in [music,fullscreen]+flags+[back]:
 		GameText.style_button(b)
-		# Keep checked state in the tick. Only keyboard focus and hover tint text.
-		if b in [music,fullscreen]: b.add_theme_color_override("font_pressed_color",INK)
+		# Tint the entire switch in draw_switch, including the built-in caption.
+		if b in [music,fullscreen]:
+			b.toggle_mode = true
+			b.add_theme_color_override("font_pressed_color",INK)
+		b.button_down.connect(set_held.bind(b,true))
+		b.button_up.connect(set_held.bind(b,false))
+		game.bind_button(b)
 		add_child(b)
 	back.pressed.connect(dismiss)
-	music.toggle_mode = true
 	music.pressed.connect(game.toggle_music)
 	fullscreen.visible = game.show_fullscreen
 	music.draw.connect(draw_switch.bind(music))
@@ -31,6 +36,16 @@ func setup(owner_game):
 		b.pressed.connect(game.choose_language.bind(code))
 	resized.connect(layout)
 	hide()
+
+func set_held(button: Button, down: bool):
+	if down and not game.touch_input: return
+	if not down and held != button: return
+	held = button if down else null
+	GameText.set_hover(button,game.touch_input and not down)
+
+func highlighted(button: Button) -> bool:
+	if game.touch_input: return button == held and button.is_hovered()
+	return button.is_hovered() or button.has_focus()
 
 func open():
 	game.ui.hide()
@@ -54,11 +69,10 @@ func layout():
 	var row = Vector2(0,h)
 	var items = [music,fullscreen,back]
 	var words = GameText.OPTIONS[game.lang]
-	var pixels = GameText.fit(words[1],Vector2(4.15,0.88)*h)
+	var pixels = GameText.menu_size(GameText.OPTIONS,Vector2(4.35,1)*h)
 	for i in items.size():
 		var b = items[i]
-		b.text = words[i]
-		b.add_theme_font_size_override("font_size",pixels)
+		GameText.fit_caption(b,words[i],Vector2(4.35,1)*h,4,pixels,GameText.OPTIONS["en" if game.lang == "ru" else "ru"][i])
 		if b != back:
 			b.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		b.size = Vector2(5.4,1)*h
@@ -72,21 +86,21 @@ func layout():
 		flags[i].queue_redraw()
 
 func draw_switch(b: Button):
-	var tint = RED if b.is_hovered() or b.has_focus() else INK
+	b.self_modulate = RED if highlighted(b) else INK
 	var h = b.size.y
 	var r = h*0.205
 	var c = Vector2(b.size.x-h*0.46,h*0.5)
-	b.draw_rect(Rect2(c-Vector2.ONE*r,Vector2.ONE*2*r),tint,false,r*0.18,true)
+	b.draw_rect(Rect2(c-Vector2.ONE*r,Vector2.ONE*2*r),INK,false,r*0.18,true)
 	if b.button_pressed:
-		b.draw_polyline(PackedVector2Array([c+Vector2(-0.7,0)*r,c+Vector2(-0.1,0.65)*r,c+Vector2(1.2,-1.35)*r]),tint,r*0.38,true)
+		b.draw_polyline(PackedVector2Array([c+Vector2(-0.7,0)*r,c+Vector2(-0.1,0.65)*r,c+Vector2(1.2,-1.35)*r]),INK,r*0.38,true)
 
 func draw_flag(b: Button, code: String):
-	var w = b.size.x*0.8
+	var w = b.size.x*0.52
 	var h = w*0.59
 	var p = (b.size-Vector2(w,h))*0.5
 	var rect = Rect2(p,Vector2(w,h))
-	if game.lang == code or b.is_hovered() or b.has_focus():
-		b.draw_rect(rect.grow(w*0.055),RED if game.lang == code else INK,false,w*0.035)
+	if game.lang == code or highlighted(b):
+		b.draw_rect(rect.grow(w*0.055),INK if game.lang == code else RED,false,w*0.035)
 	b.draw_set_transform(p)
 	if code == "ru":
 		for i in 3:

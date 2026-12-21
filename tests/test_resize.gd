@@ -111,6 +111,29 @@ func run():
 				var was_dark = game.dark
 				game._unhandled_input(click)
 				if was_dark == game.dark: return fail("Candle missed at %s" % size)
+	game.state = "result"
+	# All menu, gameplay, result and settings controls have now been created.
+	var buttons = game.ui.get_children() + game.options.get_children()
+	game._input(InputEventScreenTouch.new())
+	await process_frame
+	for b in buttons:
+		if b is TextureButton and b.texture_hover != null:
+			return fail("Touch sprite hover: " + str(b.name))
+		if b is Button and (b.get_theme_color("font_hover_color") != Color.WHITE or b.get_theme_color("font_focus_color") != Color.WHITE):
+			return fail("Touch text highlight: " + str(b.name))
+	game._input(InputEventMouseMotion.new())
+	for b in buttons:
+		if b is TextureButton and b.texture_hover != b.texture_pressed:
+			return fail("Missing mouse sprite hover: " + str(b.name))
+		if b is Button and not b.toggle_mode and b.get_theme_color("font_hover_color") == Color.WHITE:
+			return fail("Missing mouse text hover: " + str(b.name))
+	var letter = InputEventKey.new()
+	letter.keycode = KEY_A
+	letter.pressed = true
+	root.push_input(letter)
+	if game.state != "bet": return fail("Any key should dismiss the result")
+	game.state = "menu"
+	game.refresh()
 	game.new_game()
 	game.update_travel(game.TRAVEL_TIME*0.7)
 	var midway = game.camera.transform
@@ -156,6 +179,9 @@ func run():
 	if graphics.is_processing(): return fail("Flames should be still before hover")
 	graphics.mouse_entered.emit()
 	if not graphics.is_processing(): return fail("Flames did not animate on hover")
+	game._input(InputEventScreenTouch.new())
+	if graphics.is_processing(): return fail("Touch kept cursor preview active")
+	game._input(InputEventMouseMotion.new())
 	graphics.mouse_exited.emit()
 	if graphics.is_processing() or graphics.phase != 0.0: return fail("Hover left a moving flame")
 	var style = game.classic
@@ -165,21 +191,67 @@ func run():
 	root.push_input(hotkey)
 	if style == game.classic: return fail("Physical G failed to switch graphics")
 	root.push_input(hotkey)
+	await tap(graphics)
+	if graphics.is_processing(): return fail("Touch left the fire animating")
+	await tap(graphics)
+	var hover = InputEventMouseMotion.new()
+	hover.position = graphics.get_global_rect().get_center()
+	hover.global_position = hover.position
+	root.push_input(hover,true)
+	if not graphics.is_processing(): return fail("Mouse did not restart fire after touch")
 	var audio = game.music_enabled
-	await click(game.controls.MenuSettings)
+	await tap(game.controls.MenuSettings)
 	if not game.options.visible or game.ui.visible or game.music_enabled != audio:
 		return fail("Notes must open settings without toggling music")
+	var back = game.options.back
+	var cursor = InputEventMouseMotion.new()
+	for item in [game.options.music,game.options.fullscreen,back]:
+		cursor.position = item.get_global_rect().get_center()
+		cursor.global_position = cursor.position
+		root.push_input(cursor,true)
+		if not game.options.highlighted(item): return fail("Missing settings hover")
+		if item.toggle_mode:
+			var checked = item.button_pressed
+			for enabled in [false,true]:
+				item.set_pressed_no_signal(enabled)
+				item.queue_redraw()
+				await process_frame
+				await process_frame
+				if item.self_modulate != game.options.RED: return fail("Switch row missing hover")
+				for state in ["font_color","font_pressed_color","font_hover_color","font_hover_pressed_color","font_focus_color"]:
+					if item.get_theme_color(state) != Color.WHITE: return fail("Separate switch caption tint")
+			item.set_pressed_no_signal(checked)
+	var hover_color = back.get_theme_color("font_hover_color")
+	game._input(InputEventScreenTouch.new())
+	if back.get_theme_color("font_hover_color") != Color.WHITE:
+		return fail("Touch left settings highlighted")
+	game._input(InputEventMouseMotion.new())
+	if back.get_theme_color("font_hover_color") != hover_color:
+		return fail("Mouse hover did not return")
+	var was_dark = game.dark
+	await click_at(game.flame_rect().get_center())
+	if game.dark == was_dark or not game.options.visible:
+		return fail("Settings blocked the candle")
+	await click_at(game.flame_rect().get_center())
+	if game.dark != was_dark: return fail("Cannot relight candle in settings")
+	var menu_pixels = game.controls.Menu0.get_theme_font_size("font_size")
+	var top = back.get_theme_font("font").spacing_top
+	var settings_pixels = back.get_theme_font_size("font_size")
 	var language = game.lang
 	var change = InputEventKey.new()
 	change.keycode = KEY_L
 	change.pressed = true
 	root.push_input(change)
+	if top != back.get_theme_font("font").spacing_top: return fail("Language moved the baseline")
+	if menu_pixels != game.controls.Menu0.get_theme_font_size("font_size") or settings_pixels != back.get_theme_font_size("font_size"):
+		return fail("Language changed menu font size")
 	if game.lang == language or not game.options.visible:
 		return fail("Language shortcut dismissed settings or did not switch")
-	await click(game.options.flags[0 if language == "ru" else 1])
+	await tap(game.options.flags[0 if language == "ru" else 1])
 	if game.lang != language or game.config.get_value("game","language") != language:
 		return fail("Language flag failed to restore the original language")
-	await click(game.options.music)
+	await tap(game.options.music)
+	if game.options.music.self_modulate != Color.WHITE: return fail("Switch stayed red after touch")
 	if game.music_enabled == audio or game.options.music.button_pressed != game.music_enabled:
 		return fail("Music checkbox out of sync")
 	hotkey.physical_keycode = KEY_M
@@ -187,14 +259,14 @@ func run():
 	if game.music_enabled != audio or game.options.music.button_pressed != audio:
 		return fail("Music shortcut left checkbox out of sync")
 	game.music.stop()
-	await click(game.options.back)
+	await tap(game.options.back)
 	if game.options.visible or not game.ui.visible: return fail("Back click ignored")
-	await click(game.controls.Menu0)
+	await tap(game.controls.Menu0)
 	if game.state != "bet": return fail("New game click ignored")
 	game.update_travel(10)
 	game.menu()
 	game.update_travel(10)
-	await click(game.controls.MenuSettings)
+	await tap(game.controls.MenuSettings)
 	if not game.options.visible: return fail("Could not reopen settings")
 	game._unhandled_input(escape)
 	if game.options.visible or not game.ui.visible or game.quitting:
@@ -208,8 +280,40 @@ func run():
 	print("Resize and Escape OK")
 
 # A real click spans frames. Calling pressed.emit() misses focus-loss bugs.
-func click(button: BaseButton):
+func tap(button: BaseButton):
 	var point = button.get_global_rect().get_center()
+	for down in [true,false]:
+		var touch = InputEventScreenTouch.new()
+		touch.position = point
+		touch.pressed = down
+		if down: root.push_input(touch,true)
+		if down:
+			var move = InputEventMouseMotion.new()
+			move.position = point
+			move.global_position = point
+			move.device = InputEvent.DEVICE_ID_EMULATION
+			root.push_input(move,true)
+		var mouse = InputEventMouseButton.new()
+		mouse.device = InputEvent.DEVICE_ID_EMULATION
+		mouse.position = point
+		mouse.global_position = point
+		mouse.button_index = MOUSE_BUTTON_LEFT
+		mouse.pressed = down
+		root.push_input(mouse,true)
+		if down and button.name == "GraphicsButton" and not button.is_processing():
+			fail("Missing fire press animation")
+		if down and button is Button and button.toggle_mode and not button.get_parent().highlighted(button):
+			fail("Missing switch press highlight")
+		if not down: root.push_input(touch,true)
+		await process_frame
+		await process_frame
+	if button.has_focus() or button.is_hovered() or root.gui_get_hovered_control() is BaseButton:
+		fail("Tap retained focus or hover on " + str(button.name))
+
+func click(button: BaseButton):
+	await click_at(button.get_global_rect().get_center())
+
+func click_at(point: Vector2):
 	var motion = InputEventMouseMotion.new()
 	motion.position = point
 	motion.global_position = point

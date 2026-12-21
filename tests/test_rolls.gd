@@ -47,6 +47,19 @@ func run():
 			return
 	game.next_round()
 	await process_frame
+	for tilt in [-5.0,-0.2,0.0,0.2,5.0]:
+		game.next_drop = game.clock
+		game.add_coin()
+		var edge = game.coins.back()
+		edge.position = Vector3(-5,0.73,0)
+		edge.rotation = Vector3(0,0,deg_to_rad(90.0-tilt))
+		for tick in 360:
+			await physics_frame
+			if tick == 65 and tilt == 0.0 and game.bodies_at_rest():
+				return fail_edge("Upright coin settled too early")
+		if not edge.sleeping or absf(edge.global_basis.y.y) < 0.99:
+			return fail_edge("Coin stayed on its edge at tilt %.2f" % tilt)
+		game.clear_bodies(game.coins)
 	for count in [1,3]:
 		var support = game.make_die(Vector3(-5,0.5,0))
 		game.dice.append(support)
@@ -74,3 +87,8 @@ func run():
 		await process_frame
 	print("500 dice and sleeping coin stacks OK, maximum tilt %.2f degrees" % worst)
 	quit()
+
+
+func fail_edge(message: String):
+	push_error(message)
+	quit(1)

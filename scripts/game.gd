@@ -466,6 +466,8 @@ func _process(delta):
 # Touch also moves Godot's emulated mouse, which stays at the last tap.
 # Keep press feedback, but only restore hover on real mouse input.
 var touch_input := false
+var touch_held := false
+var browser_window = JavaScriptBridge.get_interface("window") if OS.has_feature("web") else null
 
 func update_hover():
 	if not is_inside_tree() or touch_input: return
@@ -473,6 +475,9 @@ func update_hover():
 
 # Handle gameplay shortcuts before a previously focused button can consume Enter or Space.
 func shortcut(event: InputEventKey) -> bool:
+	if state == "result" and not options.visible and not warming_up and not travelling:
+		if event.pressed and not event.echo: throw_pressed()
+		return true
 	if warming_up or event.alt_pressed or event.ctrl_pressed or event.meta_pressed: return false
 	var key = event.keycode
 	if key not in [KEY_L,KEY_M,KEY_G] and event.physical_keycode in [KEY_L,KEY_M,KEY_G]:
@@ -497,6 +502,30 @@ func shortcut(event: InputEventKey) -> bool:
 			else: swap(key-KEY_1)
 	return true
 
+func bind_button(button: BaseButton):
+	apply_pointer_mode(button)
+	button.gui_input.connect(func(event):
+		if not touch_input and event is InputEventMouseButton and not event.pressed:
+			button.release_focus.call_deferred())
+
+func apply_pointer_mode(button: BaseButton):
+	if button is Button:
+		GameText.set_hover(button,touch_input)
+	elif button is TextureButton:
+		button.texture_hover = null if touch_input else button.texture_pressed
+
+# Clear Godot's cached pointer after GUI dispatch, including on the next screen.
+func clear_touch_hover():
+	if touch_held or not touch_input or not is_inside_tree(): return
+	var viewport = get_viewport()
+	var focused = viewport.gui_get_focus_owner()
+	if focused is BaseButton: focused.release_focus()
+	var leave = InputEventMouseMotion.new()
+	leave.device = InputEvent.DEVICE_ID_EMULATION
+	leave.position = Vector2(-1,-1)
+	leave.global_position = leave.position
+	viewport.push_input(leave,true)
+
 func _input(event):
 	if event is InputEventKey and shortcut(event):
 		get_viewport().set_input_as_handled()
@@ -504,13 +533,21 @@ func _input(event):
 	var touch := event is InputEventScreenTouch or event is InputEventScreenDrag
 	if not touch and not (event is InputEventMouseMotion or event is InputEventMouseButton):
 		return
-	if event.device == InputEvent.DEVICE_ID_EMULATION or touch == touch_input:
-		return
+	if not touch:
+		if event.device == InputEvent.DEVICE_ID_EMULATION:
+			touch = touch_input
+		elif browser_window != null:
+			touch = browser_window.diceTouch == true
+	if touch and (event is InputEventScreenTouch or event is InputEventMouseButton):
+		touch_held = event.pressed
+		if not touch_held: clear_touch_hover.call_deferred()
+	if touch == touch_input: return
 	touch_input = touch
 	if not is_instance_valid(ui): return
-	for button in ui.get_children():
-		if button is TextureButton:
-			button.texture_hover = null if touch_input else button.texture_pressed
+	if touch and controls.has("GraphicsButton"):
+		controls.GraphicsButton.stop_preview()
+	for button in ui.get_children() + options.get_children():
+		if button is BaseButton: apply_pointer_mode(button)
 
 # A full-size target remains available while the flame is out.
 func flame_rect() -> Rect2:
@@ -545,7 +582,7 @@ func _unhandled_input(event):
 		if options.visible: options.dismiss()
 		elif state != "menu": menu()
 		elif not travelling: quit_game()
-	if options.visible or travelling: return
+	if travelling: return
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		if flame_rect().has_point(event.position):
 			dark = not dark
@@ -663,14 +700,31 @@ func make_coin_shape() -> ConvexPolygonShape3D:
 	var points = PackedVector3Array()
 	for i in range(16):
 		var angle = TAU*i/16
+		# Bevel the rim so a nearly upright coin can roll onto a face.
+		var radial = Vector3(cos(angle),0,sin(angle))
+		# Offset the ridge slightly to avoid perfect balance at 90 degrees.
+		points.append((radial*0.5+Vector3.UP*0.003)*COIN_SIZE)
 		for y in [-0.05,0.05]:
-			points.append(Vector3(cos(angle)*0.5,y,sin(angle)*0.5)*COIN_SIZE)
+			points.append((radial*0.48+Vector3.UP*y)*COIN_SIZE)
 	shape.points = points
 	shape.margin = 0.005
 	return shape
 
+class Coin extends RigidBody3D:
+	const EDGE_TIME = 1.25
+	var edge_time := 0.0
+
+	func _integrate_forces(body: PhysicsDirectBodyState3D):
+		# Give slow rocking coins extra time, but let a supported coin sleep eventually.
+		if absf(body.transform.basis.y.y) < 0.25 and body.linear_velocity.length_squared() < 0.25:
+			edge_time += body.step
+		else:
+			edge_time = 0.0
+		var allow_sleep = edge_time == 0.0 or edge_time >= EDGE_TIME
+		if can_sleep != allow_sleep: can_sleep = allow_sleep
+
 func build_coin() -> RigidBody3D:
-	var coin = RigidBody3D.new()
+	var coin = Coin.new()
 	coin.collision_mask |= SIDE_WALL
 	coin.mass = 0.007
 	coin.linear_damp = 1.2
@@ -684,7 +738,9 @@ func build_coin() -> RigidBody3D:
 	add_contact(coin,COIN_SIZE*0.05,COIN_SIZE*0.76)
 	return coin
 
-func drop_coin(coin: RigidBody3D):
+func drop_coin(coin: Coin):
+	coin.edge_time = 0.0
+	coin.can_sleep = true
 	coin.gravity_scale = GRAVITY_SCALE
 	activate(coin,classic_materials.coin if classic else materials.coin)
 
@@ -800,7 +856,7 @@ func bodies_at_rest() -> bool:
 	# A queued coin may still land on a sleeping die. Ignore only tiny
 	# residual motion in the pile, which can persist after the last drop.
 	for coin in coins:
-		if coin.gravity_scale == 0.0: return false
+		if coin.gravity_scale == 0.0 or not coin.can_sleep: return false
 		if not coin.sleeping and (coin.linear_velocity.length() > 0.05 or coin.angular_velocity.length() > 0.1):
 			return false
 	for die in dice:
@@ -929,6 +985,7 @@ func register_control(key: String, node: Control):
 	controls[key] = node
 	node.name = key
 	ui.add_child(node)
+	if node is BaseButton: bind_button(node)
 	if key.begins_with("Menu"): menu_controls.append(node)
 	elif key.begins_with("Result"): result_controls.append(node)
 	elif key != "GraphicsButton": play_controls.append(node)
@@ -948,7 +1005,7 @@ func image_button(key: String, file: String, p: Vector2, s: Vector2, action: Cal
 	if key == "Exit": t.material = null if classic else preload("res://assets/hd_controls.tres")
 	if hover != "":
 		t.texture_pressed = tex(hover)
-		if not touch_input: t.texture_hover = t.texture_pressed
+		apply_pointer_mode(t)
 	if lockfile != "": t.texture_disabled = tex(lockfile)
 	return t
 func texture_button(key: String, texture: Texture2D, p: Vector2, s: Vector2, action: Callable, locked: bool):
@@ -992,7 +1049,7 @@ func menu_button(index: int,p: Vector2,s: Vector2,action: Callable):
 		button.pressed.connect(action,CONNECT_DEFERRED)
 		register_control(key,button)
 	var b = controls[key]
-	GameText.fit_caption(b,GameText.MENU[lang][index],s,4)
+	GameText.fit_caption(b,GameText.MENU[lang][index],s,4,GameText.menu_size(GameText.MENU,s),GameText.MENU["en" if lang == "ru" else "ru"][index])
 	b.position = p
 	b.size = s
 

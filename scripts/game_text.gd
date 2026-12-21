@@ -39,12 +39,25 @@ static func ink_bounds(value: String) -> Rect2:
 	bounds_cache[value] = bounds
 	return bounds
 
-static func fit_caption(control: Control, value: String, area: Vector2, padding: float):
+static func menu_size(labels: Dictionary, area: Vector2) -> int:
+	var pixels = 10000
+	for captions in labels.values():
+		for caption in captions:
+			pixels = mini(pixels,caption_size(caption,area,4))
+	return pixels
+
+static func caption_size(value: String, area: Vector2, padding: float) -> int:
 	var bounds = ink_bounds(value).grow(padding)
 	var width = maxf(bounds.size.x,FONT.get_string_size(value,0,-1,100).x)
 	var pixels = maxi(1,roundi(100*minf(area.x/width,area.y/bounds.size.y)))
 	while pixels > 1 and FONT.get_string_size(value,0,-1,pixels).x > area.x:
 		pixels -= 1
+	return pixels
+
+static func fit_caption(control: Control, value: String, area: Vector2, padding: float, limit: int = 10000, alternate: String = ""):
+	var bounds = ink_bounds(value).grow(padding)
+	if alternate != "": bounds = bounds.merge(ink_bounds(alternate).grow(padding))
+	var pixels = mini(limit,caption_size(value,area,padding))
 	var font = control.get_theme_font("font")
 	if not font is FontVariation or font.base_font != FONT:
 		font = FontVariation.new()
@@ -68,10 +81,6 @@ static func fit(value: String, area: Vector2) -> int:
 
 static func style_button(button: Button):
 	button.flat = true
-	button.gui_input.connect(func(event):
-		# Losing focus during a press cancels the click before pointer-up.
-		if (event is InputEventMouseButton or event is InputEventScreenTouch) and not event.pressed:
-			button.release_focus.call_deferred())
 	button.clip_text = true
 	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	button.add_theme_font_override("font",FONT)
@@ -80,3 +89,10 @@ static func style_button(button: Button):
 	for state in ["normal","hover","pressed","hover_pressed","focus"]:
 		button.add_theme_stylebox_override(state,empty)
 		if state != "normal": button.add_theme_color_override("font_"+state+"_color",RED)
+
+static func set_hover(button: Button, touch: bool):
+	var tint = Color.WHITE if touch or button.toggle_mode else RED
+	button.add_theme_color_override("font_focus_color",tint)
+	button.add_theme_color_override("font_hover_color",tint)
+	button.add_theme_color_override("font_hover_pressed_color",button.get_theme_color("font_pressed_color") if touch or button.toggle_mode else RED)
+	button.queue_redraw()

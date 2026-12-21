@@ -1,7 +1,11 @@
 extends CanvasLayer
 
-# The web shell owns its splash. On native platforms, keep showing the same
-# image as the engine until the real menu has rendered underneath it.
+# Native builds draw one cover before the parent initializes the table.
+# The web shell already has its own cover while WebAssembly loads.
+func _ready():
+	if OS.has_feature("web") or DisplayServer.get_name() == "headless" or OS.get_cmdline_args().has("--script"): return
+	show_cover(get_parent())
+	RenderingServer.force_draw()
 var web_loader
 var fuse: Fuse
 
@@ -50,17 +54,16 @@ class Fuse extends Control:
 		var h = clampf(size.y*0.0165,11,21)
 		var em = clampf(size.y*0.0155,10,19)
 		var start = Vector2((size.x-w)*0.5,size.y-maxf(16,size.y*0.06)-h)
-		# Keep the texture origin and pixel density fixed as the burnt area grows.
+		# Draw the weave once. Only a translucent char layer grows behind the ember.
 		var length = roundf(fraction*w)
 		var tip = start+Vector2(length,h*0.5)
 		var density = rope.get_height()/h
 		draw_texture_rect_region(rope,Rect2(start,Vector2(w,h)),Rect2(0,0,w*density,rope.get_height()),Color.WHITE,false,false)
 		if length > 0:
-			draw_rect(Rect2(start,Vector2(length,h)),Color.BLACK)
-			draw_texture_rect_region(rope,Rect2(start,Vector2(length,h)),Rect2(0,0,length*density,rope.get_height()),Color(0.31,0.38,0.51),false,false)
+			draw_rect(Rect2(start,Vector2(length,h)),Color(0.0,0.0,0.0,0.68))
 		draw_texture_rect(ember,Rect2(tip-Vector2.ONE*em*2.7,Vector2.ONE*em*5.4),false)
 		var side = em*5.44
-		draw_set_transform(tip+Vector2.DOWN*em*0.48,deg_to_rad(-15))
+		draw_set_transform(tip+Vector2(0.384,0.832)*em,deg_to_rad(-15))
 		draw_texture_rect(frames[int(elapsed*13)%25],Rect2(-side*0.5,-side,side,side),false)
 		draw_set_transform(Vector2.ZERO)
 		for i in 3:
@@ -73,6 +76,7 @@ class Fuse extends Control:
 
 
 func show_cover(game):
+	if fuse: return
 	if OS.has_feature("web"):
 		web_loader = JavaScriptBridge.get_interface("diceLoading")
 		if web_loader != null: return
@@ -80,8 +84,7 @@ func show_cover(game):
 	cover.color = Color.BLACK
 	add_child(cover)
 	cover.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	# Match the engine splash at full viewport size. The fuse overlays the
-	# reserved black margin and never participates in the title layout.
+	# The fuse overlays the reserved margin without resizing the title.
 	var image = Image.new()
 	if image.load_png_from_buffer(FileAccess.get_file_as_bytes("res://assets/boot.png")) == OK:
 		var title = TextureRect.new()

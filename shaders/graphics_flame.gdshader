@@ -17,13 +17,19 @@ void fragment() {
 	float lean = 0.04*sin(phase*3.16)+0.018*sin(phase*5.7);
 	vec4 modern = flame_color(q,lean,0.008*sin(phase*4.1),1.0);
 	modern.rgb += vec3(0.38,0.12,0.02)*exp(-3.5*dot(q,q));
-	vec4 original = texture(TEXTURE,UV);
-	// Phase stays at zero until hover. Start at the resting split, moving up.
-	float split = 0.34 - 0.52*sin(phase*2.4);
+	// Sample the animated sprite in square cells, including its outer edge.
+	vec2 cell = (floor(UV*14.0)+0.5)/14.0;
+	vec4 pixel = textureLod(TEXTURE,cell,0.0);
+	pixel = floor(pixel*5.0+0.5)/5.0;
 	vec2 normal = vec2(0.6,0.8);
-	float diagonal = smoothstep(-0.16,0.16,dot(p,normal)-split*normal.y);
-	// The animated classic frame supplies the only silhouette on both sides.
-	vec3 rgb = mix(original.rgb,modern.rgb,classic ? 1.0-diagonal : diagonal);
-	float alpha = opacity*original.a;
-	COLOR = vec4(rgb*alpha,alpha);
+	// At rest keep the diagonal split. On hover sweep past both corners and back.
+	const float sweep = 2.0;
+	const float extent = 1.4 + 0.16;
+	float start = acos(0.34*normal.y/extent);
+	float split = extent*cos(start+PI*phase/sweep);
+	float diagonal = smoothstep(-0.16,0.16,dot(p,normal)-split);
+	// Keep the smooth sprite mask on the HD side. Blend premultiplied colors.
+	float mask = texture(TEXTURE,UV).a;
+	vec4 hd = vec4(modern.rgb*mask,mask);
+	COLOR = opacity*mix(vec4(pixel.rgb*pixel.a,pixel.a),hd,classic ? 1.0-diagonal : diagonal);
 }
