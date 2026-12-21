@@ -1,6 +1,8 @@
 shader_type spatial;
 render_mode cull_disabled;
 
+#include "piece_shadow.gdshaderinc"
+uniform float window_scale = 1.0;
 uniform vec4 wax_color : source_color = vec4(1.0, 0.737, 0.31, 1.0);
 uniform float melt = 1.0;
 uniform float heat = 0.0;
@@ -17,6 +19,7 @@ varying float exterior;
 varying float outward;
 varying float bowl;
 varying float polish;
+varying float flame_visibility;
 
 
 void vertex() {
@@ -31,7 +34,10 @@ void vertex() {
 }
 
 void fragment() {
-	vec3 daylight = texture(window_map,UV).rgb;
+	vec4 baked = texture(window_map,UV);
+	vec3 daylight = baked.rgb;
+	vec2 incoming = piece_light((MODEL_MATRIX*vec4(local_pos,1.0)).xyz,heat);
+	flame_visibility = mix(0.36,1.0,baked.a)*incoming.y;
 	float contact = 1.0-smoothstep(0.036,0.052,UV.y);
 	daylight.g *= 1.0-contact;
 	// Occlusion in the concave transition from the wall to the puddle.
@@ -114,13 +120,13 @@ void fragment() {
 	vec3 glow = mix(vec3(1.1,0.12*tip*ember,0.006),vec3(1.6,0.48*tip,0.025),burning);
 	EMISSION += wick*tip*ember*glow;
 	EMISSION += ALBEDO * (1.0-wick) *
-		(0.115 + 0.21*bounce*bounce + 0.075*rim);
+		(0.115 + window_scale*(0.21*bounce*bounce + 0.075*rim));
 	window_reflection += vec3(0.04,0.038,0.025)*strip*polish*(1.0-wick)*(0.38+rim+drip);
 	// The window contribution is independent of the runtime shadow pass.
-	float visibility = mix(0.38,1.0,daylight.b);
+	float visibility = mix(0.38,1.0,daylight.b)*incoming.x;
 	float film = 1.0-smoothstep(-0.49,-0.477,local_pos.y);
-	vec3 light = WINDOW_LIGHT * mix(visibility,1.0,0.32*film);
-	EMISSION += window_reflection * dot(WINDOW_LIGHT,vec3(0.30,0.59,0.11))*2.6*visibility;
+	vec3 light = window_scale * WINDOW_LIGHT * mix(visibility,1.0,0.32*film);
+	EMISSION += window_reflection * window_scale * dot(WINDOW_LIGHT,vec3(0.30,0.59,0.11))*2.6*visibility;
 	EMISSION += ALBEDO * light * (daylight.r + vec3(1.85,1.15,0.80)*daylight.g);
 	vec3 sun = mat3(VIEW_MATRIX)*WINDOW_DIR;
 	float highlight = max(dot(NORMAL,normalize(VIEW+sun)),0.0);
@@ -136,7 +142,7 @@ void fragment() {
 void light() {
 	if (!LIGHT_IS_DIRECTIONAL) {
 		float exposure = mix(0.085*(1.0-smoothstep(0.08,0.28,local_pos.y)),0.12,bowl);
-		vec3 light = LIGHT_COLOR*(ATTENUATION*exposure/PI);
+		vec3 light = LIGHT_COLOR*(ATTENUATION*flame_visibility*exposure/PI);
 		float nl = max(dot(NORMAL,LIGHT),0.0);
 		float wrap = 0.28*outward;
 		DIFFUSE_LIGHT += light*max(dot(NORMAL,LIGHT)+wrap,0.0)/(1.0+wrap);

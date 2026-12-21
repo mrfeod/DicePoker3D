@@ -100,14 +100,37 @@ func run():
 			expected = Vector2(1024,1024)
 		if not relief or relief.get_size() != expected:
 			return fail("Missing or mismatched relief map")
-	if not game.candle_light.shadow_enabled or not (game.candle_light.shadow_caster_mask & candle.layers) or candle.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF:
-		return fail("Candle must cast its own shadow")
+	if game.candle_light.shadow_enabled or game.get_node("WindowLight").shadow_enabled or candle.cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF:
+		return fail("HD lights must use baked candle shadows")
+	for mat in game.dice_materials + [game.materials.coin,game.materials.table]:
+		if mat.get_shader_parameter("candle_depth") != preload("res://assets/candle_depth.png"):
+			return fail("Missing static occlusion on HD receiver")
+	var cache = game.shadows
+	var test_die = game.make_die(Vector3(1,0.5,1))
+	cache.sync([test_die],[],true)
+	var draws = cache.draws
+	cache.sync([test_die],[],true)
+	if not cache.active or cache.draws != draws or cache.batches[0].visible_instance_count != 2:
+		return fail("Stationary die must reuse both shadow views")
+	test_die.position.y += 1.0
+	cache.sync([test_die],[],true)
+	if cache.draws != draws+1:
+		return fail("Moving die must refresh shadow views")
+	cache.sync([],[],true)
+	test_die.free()
+	if cache.active:
+		return fail("Stale shadows on empty table")
 	for i in 60:
 		var previous_light = game.candle_light.position
 		game._process(1.0/60.0)
 		var motion = previous_light.distance_to(game.candle_light.position)
 		if motion <= 0.0 or motion > 0.004:
 			return fail("HD flame shadow stalled or jumped")
+		if game.materials.table.get_shader_parameter("candle") != game.candle_light.position:
+			return fail("Table shadow detached from flame")
+		for mat in game.dice_materials + [game.materials.coin]:
+			if mat.get_shader_parameter("candle_source") != game.candle_light.position:
+				return fail("Piece shadow detached from flame")
 	for lit in [false,true]:
 		var click = InputEventMouseButton.new()
 		click.button_index = MOUSE_BUTTON_LEFT
@@ -119,9 +142,9 @@ func run():
 			return fail("Missing flame transition")
 		if game.contact_level <= 0.0 or game.contact_level >= 1.0:
 			return fail("Contact shadow did not fade with the flame")
-		for mat in [game.die_faces.icons,game.die_faces.frame]+game.dice_materials:
+		for mat in [game.materials.coin,game.die_faces.icons,game.die_faces.frame,game.die_faces.backing]+game.dice_materials:
 			if not is_equal_approx(mat.get_shader_parameter("flame_level"),game.contact_level):
-				return fail("HD hand and pip highlights must fade with the flame")
+				return fail("HD coins, hand and pip highlights must fade with the flame")
 		if not lit:
 			var fading = game.flame_level
 			click.position = game.camera.unproject_position(game.flame.position)
@@ -307,7 +330,7 @@ func run():
 		var tile = Vector2(i%8,i/8) * previews.TILE
 		if game.dice_materials[i/6].get_shader_parameter("die_index") != i/6:
 			return fail("HD dice must have distinct sets of six faces")
-		if face.atlas != previews.LIT or face.region.position != tile:
+		if face.atlas != previews.ATLAS or face.region.position != tile:
 			return fail("Wrong 3D preview tile")
 	game.state = "swap"
 	game.hands = [[1,2,3,4,5],[6,5,4,3,2]]
@@ -328,6 +351,8 @@ func run():
 		var panel = Rect2()
 		for child in game.ui.get_children():
 			if child is TextureRect and child.texture == preload("res://assets/box_texture_hd.tres"):
+				if child.material != previews.backing:
+					return fail("HD panel backing must follow the candle")
 				panel = child.get_rect()
 			if child is TextureButton and child.texture_normal is AtlasTexture:
 				var face = child.texture_normal
@@ -363,15 +388,20 @@ func run():
 		game.update_flame(0.12 if not lit else 0.18)
 		if not is_equal_approx(previews.level,0.5):
 			return fail("Hand icons snapped to endpoint")
+		for mat in [previews.coin_light,previews.pile_light]:
+			if not is_equal_approx(mat.get_shader_parameter("flame_level"),0.5):
+				return fail("Money highlights must fade with the candle")
 		game.update_flame(0.4)
-		var atlas = previews.LIT
-		if atlas.get_size() != Vector2(8,8)*previews.TILE or previews.UNLIT.get_size() != atlas.get_size():
+		var atlas = previews.ATLAS
+		if atlas.get_size() != Vector2(8,8)*previews.TILE:
 			return fail("Unexpected hand atlas size")
 		for row in range(2):
 			var icon = [previews.coin,previews.pile][row]
-			if icon.atlas != atlas or icon.region.position != Vector2(4+row,7)*previews.TILE:
-				return fail("Money icon lighting or position changed")
-			if game.ui.get_children().filter(func(c): return c is TextureRect and c.texture == icon and c.material == previews.icons).size() != 2:
+			var money_mat = [previews.coin_light,previews.pile_light][row]
+			var unlit = money_mat.get_shader_parameter("unlit")
+			if icon.get_size() != Vector2.ONE*128 or unlit.get_size() != icon.get_size() or icon == unlit:
+				return fail("Money icons need separate lit and unlit renders")
+			if game.ui.get_children().filter(func(c): return c is TextureRect and c.texture == icon and c.material == money_mat).size() != 2:
 				return fail("Money icon missing from a panel")
 		var count = 0
 		for child in game.ui.get_children():

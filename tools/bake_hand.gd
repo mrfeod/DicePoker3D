@@ -42,42 +42,36 @@ func bake():
 	candle = light(stage,Vector3(-0.6,0.9,0.75),Color(1.0,0.83,0.59),1.0)
 	window_light = light(stage,Vector3(0.9,0.25,0.35),Color(0.68,0.82,1.0),0.55)
 	var coins_only = "--coins-only" in OS.get_cmdline_user_args()
-	for lit in [true,false]:
-		var path = "res://assets/hand_%s.png" % ("lit" if lit else "unlit")
+	# Preserve the original metal renders when rebuilding only the dice.
+	var jobs = ["coin_lit","coin_unlit","pile_lit","pile_unlit"] if coins_only else ["dice"]
+	for mat in game.dice_materials + [game.materials.coin]:
+		mat.set_shader_parameter("hand_bake",true)
+		mat.set_shader_parameter("window_scale",1.0)
+		mat.set_shader_parameter("window_dir",window_light.basis.z)
+		mat.set_shader_parameter("candle_source",candle.basis.z)
+	for job in jobs:
+		var kind = job.get_slice("_",0)
+		var lit = not job.ends_with("_unlit")
 		candle.visible = lit
-		for mat in game.dice_materials:
-			mat.set_shader_parameter("hand_bake",true)
-			mat.set_shader_parameter("window_dir",window_light.basis.z)
-			mat.set_shader_parameter("candle_source",candle.basis.z)
-			mat.set_shader_parameter("flame_level",float(lit))
-		var atlas = Image.create(Faces.GRID*TILE,Faces.GRID*TILE,false,Image.FORMAT_RGBA8)
-		if coins_only:
-			if atlas.load(path) != OK:
-				quit(1)
-				return
-		for kind in ["dice","coin","pile"]:
-			if coins_only and kind == "dice": continue
-			var group = Node3D.new()
-			stage.add_child(group)
-			var target = Vector2i.ZERO
-			var size = Vector2i(TILE,TILE)
-			if kind == "dice":
-				size = Vector2i.ONE*Faces.GRID*TILE
-				arrange_dice(group)
-			else:
-				target = Faces.tile_origin(Faces.COIN if kind == "coin" else Faces.COIN+1)
-				arrange_coins(group,kind=="pile")
-			stage.size = size*2
-			stage.render_target_update_mode = SubViewport.UPDATE_ONCE
-			await RenderingServer.frame_post_draw
-			var image = stage.get_texture().get_image()
-			image.convert(Image.FORMAT_RGBA8)
-			image.resize(size.x,size.y,Image.INTERPOLATE_LANCZOS)
-			if kind != "dice":
-				match_silhouette(image,kind,lit)
-			atlas.blit_rect(image,Rect2i(Vector2i.ZERO,size),target)
-			group.free()
-		if atlas.save_png(path) != OK:
+		var path = Faces.ATLAS.resource_path if kind == "dice" else "res://assets/hud_"+job+".png"
+		var group = Node3D.new()
+		stage.add_child(group)
+		var size = Vector2i(TILE,TILE)
+		if kind == "dice":
+			size = Vector2i.ONE*Faces.GRID*TILE
+			arrange_dice(group)
+		else:
+			arrange_coins(group,kind=="pile")
+		stage.size = size*2
+		stage.render_target_update_mode = SubViewport.UPDATE_ONCE
+		await RenderingServer.frame_post_draw
+		var image = stage.get_texture().get_image()
+		image.convert(Image.FORMAT_RGBA8)
+		image.resize(size.x,size.y,Image.INTERPOLATE_LANCZOS)
+		if kind != "dice":
+			match_silhouette(image,kind,lit)
+		group.free()
+		if image.save_png(path) != OK:
 			quit(1)
 			return
 		print("Baked ",path)
@@ -93,7 +87,7 @@ func arrange_dice(group):
 	candle.shadow_enabled = false
 	candle.light_energy = 1.0
 	window_light.light_energy = 0.55
-	for tile in Faces.COIN:
+	for tile in Faces.FACE_COUNT:
 		var i = tile%6
 		var normal = Faces.NORMALS[i]
 		var up = Vector3.FORWARD if absf(normal.y)>0.5 else Vector3.UP

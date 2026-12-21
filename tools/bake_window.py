@@ -45,6 +45,7 @@ tree = BVHTree.FromPolygons([v.co for v in mesh.vertices],
                             [f.vertices[:] for f in mesh.polygons], all_triangles=True)
 uv = mesh.uv_layers.active.data
 image = np.zeros((SIZE,SIZE,4),dtype=np.float32)
+covered = np.zeros((SIZE,SIZE),dtype=bool)
 for face in mesh.polygons:
     # Rasterize at texel centers in Blender's bottom-up image coordinates.
     a,b,c = np.array([uv[i].uv[:] for i in face.loop_indices])*SIZE-0.5
@@ -72,28 +73,37 @@ for face in mesh.polygons:
     image[y,x,1] = (0.15+0.54*outward)*smooth(-0.65,0.24,nl)
     # First occluder along the window direction, including the wick and drips.
     image[y,x,2] = [visibility(p,n) for p,n in zip(points,normals)]
-    image[y,x,3] = 1
+    # Alpha stores the flame visibility at the wick. Keep a separate coverage
+    # mask for atlas padding, since fully shadowed wax also has zero visibility.
+    to_light = np.array((0.003,0.0237,0.52))-points
+    image[y,x,3] = [tree.ray_cast(Vector(p)+Vector(n)*0.00035,Vector(d).normalized(),float(length))[0] is None
+                    for p,n,d,length in zip(points,normals,to_light,np.linalg.norm(to_light,axis=1))]
+    covered[y,x] = True
 
 # Extend the cylindrical seam before filtering, then pad islands for mipmaps.
 left,right = round(0.02*SIZE),round(0.98*SIZE)
 wall = image[round(0.15*SIZE):round(0.98*SIZE)]
-assert wall[:,left:right,3].min() == 1
+assert covered[round(0.15*SIZE):round(0.98*SIZE),left:right].all()
+covered[round(0.15*SIZE):round(0.98*SIZE),left-32:right+32] = True
 wall[:,left-32:left] = wall[:,right-32:right]
 wall[:,right:right+32] = wall[:,left:left+32]
 for _ in range(8):
     for axis in (0,1):
         for step in (-1,1):
             src = np.roll(image,step,axis)
-            mask = (image[:,:,3]==0)&(src[:,:,3]>0)
+            mask = ~covered & np.roll(covered,step,axis)
+            covered[mask] = True
             image[mask] = src[mask]
 # Feather only visibility, preserving the normal detail in both light terms.
 vis = image[:,:,2]
 for _ in range(3):
     for axis in (0,1):
         vis[:] = sum(np.roll(vis,i,axis) for i in range(-5,6))/11
-image[:,:,3] = 1
-out = bpy.data.images.new('Window',SIZE,SIZE,alpha=False,float_buffer=False)
+for axis in (0,1):
+    image[:,:,3] = sum(np.roll(image[:,:,3],i,axis) for i in range(-3,4))/7
+out = bpy.data.images.new('Window',SIZE,SIZE,alpha=True,float_buffer=False)
 out.colorspace_settings.name = 'Non-Color'
+out.alpha_mode = 'CHANNEL_PACKED'
 out.pixels.foreach_set(image.ravel())
 out.filepath_raw = str(Path(__file__).resolve().parents[1]/'assets'/'wax_window.png')
 out.file_format = 'PNG'

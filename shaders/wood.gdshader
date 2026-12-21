@@ -1,11 +1,16 @@
 shader_type spatial;
 render_mode cull_disabled;
+#include "candle_shadow.gdshaderinc"
+#include "piece_shadow.gdshaderinc"
+uniform sampler2D board_light : filter_linear_mipmap, repeat_disable;
+varying vec2 visibility_map;
+varying vec2 falloff;
 uniform sampler2D surface : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D relief_map : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform vec3 candle;
 uniform vec2 candle_base;
 uniform float heat = 1.0;
-varying vec2 table_position;
+varying vec3 world_point;
 varying vec3 plume;
 varying float window_glint;
 varying float joint_depth;
@@ -13,7 +18,7 @@ varying float contact;
 
 void vertex() {
 	plume = (VIEW_MATRIX*vec4(candle,1.0)).xyz;
-	table_position = (MODEL_MATRIX * vec4(VERTEX,1.0)).xz;
+	world_point = (MODEL_MATRIX * vec4(VERTEX,1.0)).xyz;
 }
 
 void fragment() {
@@ -45,11 +50,13 @@ void fragment() {
 	window_glint = exp(-dot(delta,delta)) * smoothstep(0.4,0.8,-ray.x);
 	ROUGHNESS = mix(0.72,0.32,max(worn,bevel)) + 0.14*bevel + 0.22*rounded + 0.23*joint_depth;
 	// Shade the wood itself so the contact shadow cannot slice through recessed wax.
-	contact = mix(0.56,1.0,smoothstep(0.56,1.19,distance(table_position,candle_base)));
+	vec4 baked = texture(board_light,world_point.xz/40.0+0.5);
+	falloff = baked.rg*vec2(1.28,2.0);
+	visibility_map = candle_visibility(world_point,candle.xz)*piece_light(world_point,heat);
+	contact = baked.b*mix(0.56,1.0,smoothstep(0.56,1.19,distance(world_point.xz,candle_base)));
 	ALBEDO = contact * wood * vec3(0.96,0.88,0.79) * (1.0 - joint_depth*0.94);
 	// Warm bounce from the translucent foot of the candle.
-	float r = length(table_position-candle.xz);
-	EMISSION = heat * ALBEDO * vec3(0.52,0.24,0.075) * exp(-0.16*r*r);
+	EMISSION = heat * ALBEDO * vec3(0.52,0.24,0.075) * baked.a;
 }
 
 void light() {
@@ -58,18 +65,9 @@ void light() {
 	float nh = max(dot(NORMAL,h),0.0);
 	float nv = max(dot(NORMAL,VIEW),0.0);
 	float fresnel = 0.035 + 0.48*pow(1.0-nv,5.0);
-	float visibility = ATTENUATION;
-	if (!LIGHT_IS_DIRECTIONAL) {
-		float r = distance(table_position,candle.xz);
-		visibility *= 0.06 + 0.78*smoothstep(2.7,7.0,r) + 1.15*smoothstep(8.0,15.0,r);
-	}
-	// Broad pool of cool fill across the play area, fading into the room.
-	if (LIGHT_IS_DIRECTIONAL) {
-		float distance_to_window = dot(table_position,vec2(0.76,-0.65))+3.2;
-		float bar = exp(-0.48*distance_to_window*distance_to_window);
-		float pane = exp(-0.021*distance_to_window*distance_to_window);
-		visibility *= 0.34 + pane*(0.94 - 0.59*bar);
-	}
+	float transmission = LIGHT_IS_DIRECTIONAL ? visibility_map.x : visibility_map.y;
+	float incident = ATTENUATION*transmission*(LIGHT_IS_DIRECTIONAL ? 1.0 : 2.25);
+	float visibility = incident*(LIGHT_IS_DIRECTIONAL ? falloff.x : falloff.y);
 	vec3 radiance = LIGHT_COLOR * visibility / PI;
 	// Keep the flame reflection visible where diffuse light is softened.
 	float polish = 1.0 - smoothstep(0.32,0.72,ROUGHNESS);
@@ -79,7 +77,7 @@ void light() {
 	if (LIGHT_IS_DIRECTIONAL) {
 		sheen += window_glint*6.0;
 	} else {
-		reflected = mix(visibility,ATTENUATION,0.72*smoothstep(1.6,4.2,distance(table_position,candle.xz)));
+		reflected = mix(visibility,incident,0.72*smoothstep(1.6,4.2,distance(world_point.xz,candle.xz)));
 	}
 	DIFFUSE_LIGHT += radiance * nl;
 	SPECULAR_LIGHT += contact * LIGHT_COLOR * (1.0-joint_depth) * reflected * nl * fresnel * sheen * (0.12+polish) / PI;

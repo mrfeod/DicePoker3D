@@ -1,6 +1,10 @@
 shader_type spatial;
 render_mode cull_disabled;
 
+#include "candle_shadow.gdshaderinc"
+#include "piece_shadow.gdshaderinc"
+varying vec2 incoming;
+uniform float window_scale = 1.0;
 uniform sampler2D surface : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D relief_map : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform float relief = 0.4;
@@ -47,6 +51,12 @@ float crescent(vec3 light_dir, vec3 face_normal, vec3 inward) {
 }
 
 void fragment() {
+	vec3 world = (MODEL_MATRIX*vec4(local_pos,1.0)).xyz;
+	vec3 world_normal = mat3(INV_VIEW_MATRIX)*NORMAL;
+	incoming = vec2(1.0);
+	if (!hand_bake) {
+		incoming = candle_visibility(world,candle_source.xz)*piece_light(world+0.075*world_normal,flame_level);
+	}
 	vec3 p = local_pos;
 	vec3 a = abs(p);
 	bool side = a.x > max(a.y,a.z);
@@ -71,12 +81,15 @@ void fragment() {
 		vec3 ray = mat3(INV_VIEW_MATRIX) * reflect(-VIEW,NORMAL);
 		float window = smoothstep(0.58,0.95,dot(ray,normalize(vec3(-0.65,0.65,-0.4))));
 		window *= 0.35+0.65*smoothstep(0.0,0.12,abs(ray.x+0.65));
-		float sky = smoothstep(-0.25,0.45,ray.y);
+		float sky = window_scale*smoothstep(-0.25,0.45,ray.y);
 		vec3 gold = texture(surface,UV).rgb * vec3(1.04,1.04,1.15) * (1.0 - cavity*1.1);
 		ALBEDO = gold;
 		METALLIC = metal;
-		EMISSION = gold * (vec3(0.06,0.055,0.048) + sky*vec3(0.08,0.10,0.17)
-			+ window*vec3(0.64,0.79,1.0) + edge*edge*0.28);
+		// Cool room fill. At grazing angles the window reflection loses some gold tint.
+		vec3 reflected = mix(gold,vec3(dot(gold,vec3(0.30,0.59,0.11))),0.24+0.55*edge);
+		EMISSION = gold*vec3(0.042,0.044,0.055)
+			+ reflected*(sky*vec3(0.06,0.095,0.19) + edge*edge*vec3(0.17,0.21,0.28)
+			+ window_scale*incoming.x*window*vec3(0.54,0.74,1.0));
 	} else {
 		vec2 d = pip_offset(point,face);
 		float r = length(d);
@@ -92,15 +105,33 @@ void fragment() {
 		NORMAL = normalize(NORMAL + mat3(VIEW_MATRIX*MODEL_MATRIX)*(grain*(1.0-pip)-dent));
 		vec3 bone = color * vec3(0.87,0.84,0.80) * (1.0-0.32*cavity);
 		ALBEDO = mix(bone,vec3(0.018,0.012,0.009),pip);
-		if (r < 0.061+aa) {
+		if (!hand_bake && r < 0.061+aa) {
 			vec3 face_normal = cross(u,v);
 			vec3 inward = -(u*d.x+v*d.y)/max(r,0.001);
 			float arc = smoothstep(0.026-aa,0.046,r)*(1.0-smoothstep(0.047,0.059+aa,r))*pip;
 			float moon = crescent(local_window,face_normal,inward);
 			float fire = crescent(local_candle,face_normal,inward)*flame_level;
-			EMISSION = arc*(vec3(0.15,0.18,0.22)*moon + vec3(0.32,0.235,0.14)*fire);
+			EMISSION = arc*(vec3(0.15,0.18,0.22)*moon*incoming.x*window_scale + vec3(0.32,0.235,0.14)*fire*incoming.y);
 		}
 		ROUGHNESS = mix(ROUGHNESS,0.63,pip);
 		SPECULAR = mix(0.34,0.16,pip);
 	}
+}
+
+// Keep illumination from the other source when a light is occluded.
+void light() {
+	float visibility = LIGHT_IS_DIRECTIONAL ? incoming.x : incoming.y;
+	vec3 energy = LIGHT_COLOR * (ATTENUATION*visibility*(LIGHT_IS_DIRECTIONAL ? 1.0 : 2.1)/PI);
+	float nl = max(dot(NORMAL,LIGHT),0.0);
+	float nh = max(dot(NORMAL,normalize(VIEW+LIGHT)),0.0);
+	// Broad amber reflection from the candlelit room beneath the sharp flame glint.
+	// Use the same distance attenuation, shadow visibility and fade as the glint.
+	if (metal > 0.0 && !LIGHT_IS_DIRECTIONAL) {
+		float broad = (0.24+0.76*nl)*(0.38+0.62*nh*nh);
+		SPECULAR_LIGHT += energy*ALBEDO*metal*vec3(0.68,0.96,0.65)*broad;
+	}
+	float power = 2.0/max(0.008,pow(ROUGHNESS,4.0))-2.0;
+	DIFFUSE_LIGHT += energy*nl*(1.0-metal);
+	vec3 spec = mix(vec3(0.018),ALBEDO,metal);
+	SPECULAR_LIGHT += energy*nl*spec * (hand_bake && metal == 0.0 ? smoothstep(0.04,0.18,ALBEDO.r) : 1.0)*((power+2.0)*0.125)*pow(nh,power);
 }
