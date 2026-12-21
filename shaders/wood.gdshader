@@ -3,11 +3,13 @@ render_mode cull_disabled;
 uniform sampler2D surface : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D relief_map : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform vec3 candle;
+uniform vec2 candle_base;
 uniform float heat = 1.0;
 varying vec2 table_position;
 varying vec3 plume;
 varying float window_glint;
 varying float joint_depth;
+varying float contact;
 
 void vertex() {
 	plume = (VIEW_MATRIX*vec4(candle,1.0)).xyz;
@@ -20,21 +22,31 @@ void fragment() {
 	float air = heat*(1.0-smoothstep(0.04,0.34,abs(offset.x))) *
 		smoothstep(0.28,0.56,offset.y)*(1.0-smoothstep(0.6,1.5,offset.y));
 	vec2 uv = UV + 0.00056*air*sin(offset.y*18.0-TIME*8.0)*vec2(0.5,1.0);
-	vec3 wood = texture(surface, uv, 0.85).rgb;
-	vec3 grain = texture(relief_map, uv, 0.25).rgb;
-	joint_depth = grain.b;
+	vec3 wood = texture(surface, uv, 1.45).rgb;
+	vec3 grain = texture(relief_map, uv, 0.8).rgb;
+	float rounded = UV2.y * (1.0-smoothstep(10.0,16.0,UV2.x));
+	joint_depth = mix(grain.b,1.0-smoothstep(0.0,12.0,UV2.x),rounded);
 	vec2 slope = (grain.xy - 0.5) * 1.55;
 	// Worn edges expose lighter wood where the varnish has rubbed off.
 	float bevel = smoothstep(0.14,0.48,abs(slope.x)) * (1.0-joint_depth);
+	// Keep the painted bevel only where the distant boards are flat.
+	bevel *= 1.0-rounded;
 	wood = mix(wood,wood*1.32 + vec3(0.13,0.066,0.028),bevel);
+	// Keep fine grain subtle while retaining the bevels.
+	slope *= mix(1.15,1.2,smoothstep(0.08,0.45,length(slope)));
+	// The mesh already turns the normal across the rounded shoulder.
+	slope.x *= (1.0-rounded) * (1.0-0.7*max(bevel,joint_depth));
+	slope.y *= 1.0-0.65*rounded;
 	NORMAL = normalize(NORMAL + TANGENT*slope.x + BINORMAL*slope.y);
 	float worn = smoothstep(0.035,0.36,wood.g);
 	// Soft reflection of the tall window across the polished grain.
 	vec3 ray = mat3(INV_VIEW_MATRIX) * reflect(-VIEW,NORMAL);
 	vec2 delta = (ray.zy - vec2(-0.31,0.55)) * vec2(7.5,4.0);
 	window_glint = exp(-dot(delta,delta)) * smoothstep(0.4,0.8,-ray.x);
-	ROUGHNESS = mix(0.72,0.32,max(worn,bevel)) + 0.23*joint_depth;
-	ALBEDO = wood * vec3(0.96,0.88,0.79) * (1.0 - joint_depth*0.94);
+	ROUGHNESS = mix(0.72,0.32,max(worn,bevel)) + 0.14*bevel + 0.22*rounded + 0.23*joint_depth;
+	// Shade the wood itself so the contact shadow cannot slice through recessed wax.
+	contact = mix(0.56,1.0,smoothstep(0.56,1.19,distance(table_position,candle_base)));
+	ALBEDO = contact * wood * vec3(0.96,0.88,0.79) * (1.0 - joint_depth*0.94);
 	// Warm bounce from the translucent foot of the candle.
 	float r = length(table_position-candle.xz);
 	EMISSION = heat * ALBEDO * vec3(0.52,0.24,0.075) * exp(-0.16*r*r);
@@ -70,5 +82,5 @@ void light() {
 		reflected = mix(visibility,ATTENUATION,0.72*smoothstep(1.6,4.2,distance(table_position,candle.xz)));
 	}
 	DIFFUSE_LIGHT += radiance * nl;
-	SPECULAR_LIGHT += LIGHT_COLOR * (1.0-joint_depth) * reflected * nl * fresnel * sheen * (0.12+polish) / PI;
+	SPECULAR_LIGHT += contact * LIGHT_COLOR * (1.0-joint_depth) * reflected * nl * fresnel * sheen * (0.12+polish) / PI;
 }

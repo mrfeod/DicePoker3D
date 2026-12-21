@@ -6,11 +6,12 @@ const A = "res://assets/"
 var camera: Camera3D
 var flame: Node3D
 var candle_light: OmniLight3D
+@onready var hd_flame_height = $Flame.position.y
 @onready var wax: ShaderMaterial = $Candle/MeshInstance3D.material_override
 @onready var flame_energy: float = $CandleLight.light_energy
 var flicker_rng = RandomNumberGenerator.new()
-var last_light_frame := -1
 var contacts = {}
+var contact_level := 1.0
 var clock = 0.0
 var state = "menu"
 var money = [20,20]
@@ -26,7 +27,11 @@ var generation = 0
 var dark = false
 var flame_level := 1.0
 var melt := 1.0
-const COOL_SECONDS = 12.0
+var wax_heat := 1.0
+var wick_heat := 1.0
+const EMBER_SECONDS = 2.2
+const COOL_SECONDS = 16.0
+const SET_SECONDS = 5.0
 @export var classic_environment: Environment
 var classic = false
 var classic_materials = {}
@@ -51,7 +56,6 @@ var next_drop = 0.0
 @onready var coin_shape = make_coin_shape()
 
 func _ready():
-	add_child(preload("res://scripts/frame_pacing.gd").new())
 	hand_material.shader = preload("res://scripts/hand_face.gdshader")
 	for key in ["dice","coin"]:
 		meshes[key] = load("res://models/"+key+".obj")
@@ -81,10 +85,10 @@ func _ready():
 	music = $Music
 	get_tree().auto_accept_quit = false
 	get_window().close_requested.connect(quit_game)
-	add_contact($Candle,2.0,1.65)
 	# The classic projection keeps the original silhouette even when the visible mesh changes.
 	add_projection($Candle/MeshInstance3D)
 	materials.table.set_shader_parameter("candle",flame.position)
+	materials.table.set_shader_parameter("candle_base",Vector2($Candle.position.x,$Candle.position.z))
 	config.load("user://settings.cfg")
 	lang = str(config.get_value("game","language",lang))
 	if lang not in ["ru","en"]: lang = "en"
@@ -115,10 +119,10 @@ func set_classic(enabled: bool):
 		for i in range(1,26):
 			fire_frames.append(load(A+"fire1_%02d.png"%i))
 	var style = classic_materials if classic else materials
+	$Table/MeshInstance3D.mesh = preload("res://models/table.obj") if classic else preload("res://models/table_hd.res")
 	$Table/MeshInstance3D.material_override = style.table
 	$Candle/MeshInstance3D.mesh = preload("res://models/candle.obj") if classic else preload("res://models/candle_modern.obj")
 	$Candle/MeshInstance3D.material_override = style.candle
-	$Candle/Contact.visible = not classic
 	for body in dice + coins:
 		# Coins waiting for their drop have no visual yet.
 		if body.has_node("Surface"):
@@ -127,6 +131,7 @@ func set_classic(enabled: bool):
 	camera.environment = classic_environment if classic else null
 	$Interface/Vignette.visible = not classic
 	$WindowLight.visible = not classic
+	flame.position.y = 4.35 if classic else hd_flame_height
 	candle_light = $ClassicLight if classic else $CandleLight
 	candle_light.position = flame.position
 	update_candle()
@@ -144,8 +149,8 @@ func update_candle():
 	else:
 		$Flame/Fire.mesh.material.set_shader_parameter("wick_tip",$Flame/Fire.global_position)
 		update_flame(0.0)
-	for quad in contacts.values():
-		quad.material.set_shader_parameter("lit",not dark)
+	if classic:
+		set_contact_level(flame_level)
 	$ClassicLight.visible = not dark and classic
 	shadow_material.set_shader_parameter("source_position",candle_light.position)
 	$Candle/MeshInstance3D/Projection.visible = classic and not dark
@@ -164,6 +169,12 @@ func material(kind: String, gloss: float, metal: float, relief: float) -> Shader
 	m.set_shader_parameter("relief",relief)
 	return m
 
+func set_contact_level(level: float):
+	if level == contact_level: return
+	contact_level = level
+	for quad in contacts.values():
+		quad.material.set_shader_parameter("flame_level",level)
+
 func add_contact(body: Node3D, rest_height: float, radius: float, die := false):
 	var key = Vector3(rest_height,radius,float(die))
 	if not contacts.has(key):
@@ -172,7 +183,7 @@ func add_contact(body: Node3D, rest_height: float, radius: float, die := false):
 		mat.set_shader_parameter("rest_height",rest_height)
 		mat.set_shader_parameter("radius",radius)
 		mat.set_shader_parameter("die",die)
-		mat.set_shader_parameter("lit",not dark)
+		mat.set_shader_parameter("flame_level",contact_level)
 		mat.set_shader_parameter("source_position",flame.position)
 		var quad = QuadMesh.new()
 		quad.material = mat
@@ -223,28 +234,36 @@ func update_flame(delta: float):
 	# Reverse in place on a second click, without restarting the particles.
 	flame_level = move_toward(flame_level,0.0 if dark else 1.0,delta/(0.24 if dark else 0.36))
 	var level := smoothstep(0.0,1.0,flame_level)
-	var intensity := level * (1.0 + 0.035*sin(clock*17) + 0.018*sin(clock*31))
+	set_contact_level(level)
+	var intensity := level * (1.0 + 0.018*sin(clock*8.5) + 0.007*sin(clock*15.5))
 	var active := level > 0.0
 	flame.visible = active
 	candle_light.visible = active
 	candle_light.light_energy = flame_energy*intensity
+	# The center of the flame moves less than its tip, along the same curve.
+	var wind = Vector2(sin(clock*3.2)+0.25*sin(clock*6.7)+0.08*sin(clock*10.1),cos(clock*3.7))
+	var drift = wind*0.095*level
+	candle_light.position = flame.position + Vector3(drift.x,0.0,drift.y)*0.08
+	$Flame/Fire.mesh.material.set_shader_parameter("drift",drift)
 	$Flame/Fire.emitting = active
 	$Flame/Fire.mesh.material.set_shader_parameter("level",level)
 	$Flame/Halo.scale = Vector3.ONE * maxf(0.001,intensity)
 	materials.table.set_shader_parameter("heat",level)
 	wax.set_shader_parameter("heat",intensity)
+	wax.set_shader_parameter("ember",wick_heat)
 	wax.set_shader_parameter("melt",melt)
 
 func _process(delta):
 	clock += delta
 	# Preserve the original 25-frame flicker cadence independently of the particles.
 	var frame = int(clock*13)%25
-	# Only invalidate the HD shadow map once per flicker step.
-	if candle_light.visible and frame%3 == 0 and (classic or frame != last_light_frame):
+	if classic and candle_light.visible and frame%3 == 0:
 		candle_light.position = flame.position + Vector3(light_offset(),light_offset(),light_offset())
-		if classic: shadow_material.set_shader_parameter("source_position",candle_light.position)
-	last_light_frame = frame
-	melt = move_toward(melt,0.0 if dark else 1.0,delta/COOL_SECONDS if dark else delta*1.5)
+		shadow_material.set_shader_parameter("source_position",candle_light.position)
+	# The pool loses heat before it starts to set. Relighting reverses the same curve.
+	wax_heat = move_toward(wax_heat,0.0 if dark else 1.0,delta/COOL_SECONDS if dark else delta*1.5)
+	melt = 0.1*wax_heat + 0.9*smoothstep(0.0,SET_SECONDS/COOL_SECONDS,wax_heat)
+	wick_heat = move_toward(wick_heat,0.0 if dark else 1.0,delta/EMBER_SECONDS if dark else delta*3.0)
 	if classic:
 		$Flame/ClassicFire.texture = fire_frames[frame]
 		candle_light.light_energy = 3.8+0.12*sin(clock*17)+0.07*sin(clock*31)

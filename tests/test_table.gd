@@ -17,20 +17,80 @@ func run():
 	if candle.mesh != modern or candle.get_node("Projection").mesh != original:
 		return fail("Candle mesh or classic shadow silhouette is wrong")
 	var tip_local = Vector3.DOWN
-	for vertex in modern.surface_get_arrays(0)[Mesh.ARRAY_VERTEX]:
+	var joint_ends = [false,false]
+	var candle_arrays = modern.surface_get_arrays(0)
+	for i in candle_arrays[Mesh.ARRAY_VERTEX].size():
+		var uv = candle_arrays[Mesh.ARRAY_TEX_UV][i]
+		var vertex = candle_arrays[Mesh.ARRAY_VERTEX][i]
+		if vertex.y < -0.5:
+			var point = candle.to_global(vertex)
+			var joint_x = 50.0 - 40.0*2306/2048
+			if absf(point.x-joint_x) < 0.02 and point.y < -0.17:
+				joint_ends[int(point.z > candle.global_position.z)] = true
+		if uv.x < 0.88 or uv.y < 0.87: continue
 		if vertex.y > tip_local.y:
 			tip_local = vertex
+	if false in joint_ends:
+		return fail("Wax must reach the bottom of the joint on both sides")
 	var tip = candle.to_global(tip_local)
-	if tip.distance_to(fire.global_position) > 0.06:
+	# The flame starts below the tip, partway up the exposed wick.
+	var offset = tip-fire.global_position
+	if Vector2(offset.x,offset.z).length() > 0.06 or offset.y < 0.10 or offset.y > 0.18:
 		return fail("Wick tip outside the flame base")
 	if game.materials.table.get_shader_parameter("surface") != game.tex("table_texture_hd.png"):
 		return fail("Modern table must use the HD boards")
+	var table = game.get_node("Table/MeshInstance3D")
+	var flat = preload("res://models/table.obj")
+	if table.mesh != preload("res://models/table_hd.res"):
+		return fail("Missing HD table geometry")
+	var bounds = table.mesh.get_aabb()
+	if absf(bounds.end.y) > 0.001 or bounds.position.y > -0.1:
+		return fail("HD joints must recess below the play surface")
+	var boards = table.mesh.surface_get_arrays(0)
+	var vertices = boards[Mesh.ARRAY_VERTEX]
+	var normals = boards[Mesh.ARRAY_NORMAL]
+	var coords = boards[Mesh.ARRAY_TEX_UV]
+	for i in vertices.size():
+		if normals[i].y <= 0.0:
+			return fail("Inverted HD board normal")
+	# Adjacent strips may have different densities. Only the outer rim can
+	# have an edge belonging to just one triangle.
+	var indices = boards[Mesh.ARRAY_INDEX]
+	var edges = {}
+	for i in range(0,indices.size(),3):
+		for j in 3:
+			var a = indices[i+j]
+			var b = indices[i+(j+1)%3]
+			var edge = Vector2i(mini(a,b),maxi(a,b))
+			edges[edge] = edges.get(edge,0)+1
+	for edge in edges:
+		if edges[edge] == 2:
+			continue
+		var mid = (vertices[edge.x]+vertices[edge.y])*0.5
+		if edges[edge] != 1 or (absf(mid.x) < bounds.end.x and absf(mid.z) < bounds.end.z):
+			return fail("Crack or overlapping triangles in the HD table")
+	# Project the original OBJ corners onto the baked grid's UV mapping.
+	var original_table = flat.surface_get_arrays(0)
+	for i in original_table[Mesh.ARRAY_VERTEX].size():
+		var corner = vertices.find(original_table[Mesh.ARRAY_VERTEX][i])
+		if corner < 0 or coords[corner].distance_to(original_table[Mesh.ARRAY_TEX_UV][i]) > 0.001:
+			return fail("HD table must preserve the original texture placement")
 	if game.classic_materials.table.get_shader_parameter("wood") != game.tex("table_texture_1.png"):
 		return fail("Classic table must keep the original boards")
 	if game.classic_materials.candle.albedo_texture != game.tex("wax_texture_1.png"):
 		return fail("Classic candle must keep the original wax")
 	if game.materials.candle.shader != preload("res://shaders/wax.gdshader"):
 		return fail("Modern candle must use solid wax")
+	if not game.wax.get_shader_parameter("grain_map"):
+		return fail("Missing HD wax grain")
+	var window_map = game.wax.get_shader_parameter("window_map")
+	if window_map != preload("res://assets/wax_window.png") or window_map.get_size() != Vector2(2048,2048):
+		return fail("Missing 2K baked candle lighting")
+	var window = game.get_node("WindowLight")
+	var sun = candle.global_basis.inverse() * window.global_basis.z
+	var expected_sun = Basis.from_euler(Vector3(-0.73,-0.65-0.872665,0)).z
+	if sun.normalized().distance_to(expected_sun) > 0.001:
+		return fail("Window direction changed. Update and rerun tools/bake_window.py")
 	for material in [game.materials.table, game.materials.dice, game.materials.coin]:
 		var relief = material.get_shader_parameter("relief_map")
 		var expected = material.get_shader_parameter("surface").get_size()
@@ -40,6 +100,12 @@ func run():
 			return fail("Missing or mismatched relief map")
 	if not game.candle_light.shadow_enabled or not (game.candle_light.shadow_caster_mask & candle.layers) or candle.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF:
 		return fail("Candle must cast its own shadow")
+	for i in 60:
+		var previous_light = game.candle_light.position
+		game._process(1.0/60.0)
+		var motion = previous_light.distance_to(game.candle_light.position)
+		if motion <= 0.0 or motion > 0.004:
+			return fail("HD flame shadow stalled or jumped")
 	for lit in [false,true]:
 		var click = InputEventMouseButton.new()
 		click.button_index = MOUSE_BUTTON_LEFT
@@ -49,6 +115,8 @@ func run():
 		game._process(0.1)
 		if game.flame_level <= 0.0 or game.flame_level >= 1.0:
 			return fail("Missing flame transition")
+		if game.contact_level <= 0.0 or game.contact_level >= 1.0:
+			return fail("Contact shadow did not fade with the flame")
 		if not lit:
 			var fading = game.flame_level
 			click.position = game.camera.unproject_position(game.flame.position)
@@ -59,10 +127,28 @@ func run():
 			click.position = game.camera.unproject_position(game.flame.position)
 			game._unhandled_input(click)
 		game._process(0.4)
+		if lit and game.wax.get_shader_parameter("ember") != 1.0:
+			return fail("Burning wick should return to full heat")
 		if not lit:
+			var ember = game.wax.get_shader_parameter("ember")
+			if ember <= 0.0 or ember >= 1.0:
+				return fail("Extinguished wick should retain some heat")
+			game._process(0.5)
+			if game.wax.get_shader_parameter("ember") >= ember:
+				return fail("Wick did not cool")
+			game._process(game.EMBER_SECONDS)
+			if game.wax.get_shader_parameter("ember") != 0.0:
+				return fail("Ember outlasted its cooling interval")
 			if game.melt <= 0.0 or game.melt >= 1.0:
 				return fail("Missing residual wax heat")
-			game._process(game.COOL_SECONDS)
+			var remaining = game.COOL_SECONDS-0.4-0.5-game.EMBER_SECONDS
+			game._process(remaining-game.SET_SECONDS)
+			if game.melt < 0.9:
+				return fail("Wax lost its shine too soon")
+			game._process(game.SET_SECONDS*0.5)
+			if game.melt < 0.35 or game.melt > 0.6:
+				return fail("Wax should set mostly in the final seconds")
+			game._process(game.SET_SECONDS*0.5)
 			if game.wax.get_shader_parameter("melt") != 0.0:
 				return fail("Wax did not solidify")
 		await process_frame
@@ -94,6 +180,8 @@ func run():
 			return fail("Unexpected coin spawn")
 	game.set_classic(true)
 	await create_timer(0.3).timeout
+	if table.mesh != flat:
+		return fail("Classic table must keep its flat mesh")
 	if not game.coins[1].get_node("Surface").material_override is StandardMaterial3D:
 		return fail("Delayed coin did not use classic material")
 	var coin_shadow = game.coins[1].get_node("Surface/Projection")
@@ -130,7 +218,7 @@ func run():
 			for lit in [true,false,true]:
 				game.dark = not lit
 				game.update_candle()
-				if die.get_node("Contact").mesh.material.get_shader_parameter("lit") != lit:
+				if die.get_node("Contact").mesh.material.get_shader_parameter("flame_level") != float(lit):
 					return fail("Die shadow out of sync with flame")
 				for shadow in shadows:
 					if shadow.visible != lit or shadow.material_override != game.shadow_material:

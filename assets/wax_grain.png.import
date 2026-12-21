@@ -2,16 +2,16 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://b5fst4dr3qkff"
-path="res://.godot/imported/selected_4.png-b31e40a0690c63356db5364e6c82aba7.ctex"
+uid="uid://dkyc3ah26jtdt"
+path="res://.godot/imported/wax_grain.png-5ae965a3028caf388acc4c14a7d26bf3.ctex"
 metadata={
 "vram_texture": false
 }
 
 [deps]
 
-source_file="res://assets/selected_4.png"
-dest_files=["res://.godot/imported/selected_4.png-b31e40a0690c63356db5364e6c82aba7.ctex"]
+source_file="res://assets/wax_grain.png"
+dest_files=["res://.godot/imported/wax_grain.png-5ae965a3028caf388acc4c14a7d26bf3.ctex"]
 
 [params]
 
@@ -23,7 +23,7 @@ compress/rdo_quality_loss=0.0
 compress/hdr_compression=1
 compress/normal_map=0
 compress/channel_pack=0
-mipmaps/generate=false
+mipmaps/generate=true
 mipmaps/limit=-1
 roughness/mode=0
 roughness/src_normal=""

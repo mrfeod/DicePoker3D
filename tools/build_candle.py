@@ -51,19 +51,41 @@ def profile(a):
     def ring(radius, y, x=0.0, z=0.0):
         rings.append((x+c*radius, -(z+s*radius), y))
 
-    # Rounded, scalloped puddle with a second layer of partly cooled wax.
+    # Thin puddle with a rolled edge and a concave fillet at the wall.
     outer = 0.233 + 0.027*cos(3*a+1) + 0.015*sin(5*a) + 0.012*cos(8*a-1)
     outer += 0.006*sin(13*a) + 0.004*cos(19*a)
     outer = max(outer, 0.196)
     foot = side(a,-0.405)
-    ridge = 0.008*sin(4*a+1)+0.004*cos(7*a)
+    # Main.tscn rotates the candle 50 degrees and scales it by four.
+    # The joint at relief texel 2306 runs along Z, 0.039 units left of center.
+    rotation = math.radians(50)
+    offset = 5.0 - (50.0 - 40.0*2306/2048)
+    across = outer*cos(a-rotation) + offset/4
+    channel = bell((across/0.026)**2)
+    length = 0.026 if sin(a-rotation) > 0 else 0.016
+    ridge = 0.002*sin(4*a+1)+0.001*cos(7*a)
     for fraction, y, weight in [
-        (0.80,-0.4997,0), (0.95,-0.499,0), (0.99,-0.496,0),
-        (1,-0.491,0), (0.99,-0.485,0.15), (0.94,-0.481,0.30),
-        (0.79,-0.478,0.42), (0.58,-0.475,0.5), (0.47,-0.468,0.6),
-        (0.41,-0.461,0.8), (0.29,-0.457,1), (0.12,-0.45,1),
-        (0.03,-0.434,0.8)]:
-        ring(foot+(outer-foot)*fraction, y+ridge*weight)
+        (0.80,-0.4997,0), (0.95,-0.4994,0), (0.99,-0.498,0),
+        (1,-0.496,0), (0.99,-0.494,0.10), (0.95,-0.4925,0.20),
+        (0.80,-0.4915,0.30), (0.53,-0.491,0.40), (0.32,-0.490,0.50),
+        (0.18,-0.487,0.65), (0.08,-0.481,0.85), (0.025,-0.471,1),
+        (0.005,-0.453,0.8)]:
+        flow = channel*fraction**2
+        # Pinch the nose gently so the last ring rounds into the joint.
+        radius = foot+(outer-foot)*fraction + length*flow
+        angle = a + 0.58*flow*across*sin(a-rotation)/radius
+        # Follow the cosine bevel from bake_table.gd at the displaced point.
+        # The film bridges the joint under the candle, then sinks below the
+        # bottom at its leading edge, leaving no light gap under the nose.
+        x = 4*radius*cos(angle-rotation) + offset
+        curve = 0.5+0.5*cos(math.pi*min(abs(x)/(15*40/2048),1.0))
+        t = min(1.0,max(0.0,(radius-foot)/(0.105-0.043*channel)))
+        drop = (0.018 + 0.152*curve)*t*t*(3-2*t) + 0.034*flow**3
+        # Keep the underside seated in the joint. A rounded bead runs down
+        # the upper surface and rolls over at the short leading edge.
+        crown = max(0.0, 1.0 - ((weight-0.31)/0.31)**2)**2
+        drop -= 0.135*crown*bell(x/0.087)
+        rings.append((radius*cos(angle), -radius*sin(angle), y+ridge*weight-drop/4))
 
     # Compress the upper rings together at the low side of the melted rim.
     lip = 0.445 + 0.014*sin(2*a+0.6) + 0.008*cos(3*a-0.4) + 0.004*sin(7*a)
@@ -89,7 +111,7 @@ def profile(a):
         r = 0.0048*(1-0.22*t)*(1+0.07*sin(6*a+13*t))
         if t == 1:
             r *= 0.56
-        ring(r,0.375+0.129*t,0.008+(TIP[0]-0.008)*t+0.009*sin(math.pi*t),
+        ring(r,0.375+0.085*t,0.008+(TIP[0]-0.008)*t+0.009*sin(math.pi*t),
              -0.013+(TIP[1]+0.013)*t-0.004*sin(t*math.pi))
     return rings
 
@@ -98,7 +120,7 @@ def build():
     columns = [profile(tau*i/SEGMENTS) for i in range(SEGMENTS)]
     rows = len(columns[0])
     vertices = [pt for ring in zip(*columns) for pt in ring]
-    vertices += [(0,0,-0.4997),(TIP[0],-TIP[1],0.505)]
+    vertices += [(0,0,-0.4997),(TIP[0],-TIP[1],0.461)]
     faces = []
     for i in range(SEGMENTS):
         j = (i+1)%SEGMENTS
@@ -127,8 +149,14 @@ def build():
     bm.to_mesh(mesh)
     bm.free()
 
-    # Separate charts for foot, barrel, bowl and wick. Reserve the dark
-    # lower-right patch of the original wax texture for the burnt thread.
+    # Unroll the entire wax surface, including the rolled foot and recessed
+    # bowl. Allocate each ring its mean arc length and a minimum for tight bends.
+    wick = rows-9
+    heights = [0.0]
+    for i in range(1,wick+1):
+        width = sum(math.dist(c[i-1],c[i]) for c in columns)/SEGMENTS
+        heights.append(heights[-1]+max(0.005,width))
+    heights = [0.98-0.83*h/heights[-1] for h in heights]
     uv = mesh.uv_layers.new(name="Wax")
     for face in mesh.polygons:
         face.use_smooth = True
@@ -141,14 +169,10 @@ def build():
             u = (idx%SEGMENTS)/SEGMENTS
             if seam and u == 0:
                 u = 1
-            if row < 3:
-                coord = (0.877+x*0.36,0.27+y*0.36)
-            elif row < 13:
-                coord = (0.195+x*0.61,0.20+y*0.61)
-            elif row < 13+BODY_ROWS-1:
-                coord = (u,0.41+(z+0.41)*0.655)
-            elif row < rows-9:
-                coord = (0.60+x*1.1,0.20+y*1.1)
+            if len(vertices)-2 in indices:
+                coord = (0.25+x*0.16,0.075+y*0.16)
+            elif row < wick:
+                coord = (0.98-0.96*u,heights[idx//SEGMENTS])
             elif row < rows-1:
                 coord = (0.91+0.07*u,0.02+(z-0.375)*0.62)
             else:

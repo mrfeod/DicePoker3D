@@ -1,4 +1,4 @@
-[gd_scene load_steps=23 format=3]
+[gd_scene load_steps=25 format=3]
 
 [ext_resource type="Script" path="res://scripts/game.gd" id="1"]
 [ext_resource type="ArrayMesh" path="res://models/table.obj" id="2"]
@@ -6,6 +6,8 @@
 [ext_resource type="Texture2D" path="res://assets/table_texture_hd.png" id="4"]
 [ext_resource type="Shader" path="res://shaders/flame.gdshader" id="6"]
 [ext_resource type="Shader" path="res://shaders/wax.gdshader" id="8"]
+[ext_resource type="Texture2D" path="res://assets/wax_grain.png" id="12"]
+[ext_resource type="Texture2D" path="res://assets/wax_window.png" id="13"]
 [ext_resource type="Shader" path="res://shaders/wood.gdshader" id="10"]
 [ext_resource type="Shader" path="res://shaders/vignette.gdshader" id="9"]
 [ext_resource type="AudioStream" path="res://assets/back_sound.ogg" id="7"]
@@ -32,6 +34,8 @@ shader_parameter/relief_map = ExtResource("11")
 
 [sub_resource type="ShaderMaterial" id="Material_candle"]
 shader = ExtResource("8")
+shader_parameter/grain_map = ExtResource("12")
+shader_parameter/window_map = ExtResource("13")
 shader_parameter/heat = 1.0
 
 [sub_resource type="ShaderMaterial" id="Fire"]
@@ -94,7 +98,7 @@ mesh = ExtResource("3")
 material_override = SubResource("Material_candle")
 
 [node name="Flame" type="Node3D" parent="."]
-position = Vector3(4.935, 4.35, -0.57)
+position = Vector3(4.935, 4.08, -0.57)
 
 [node name="ClassicFire" type="Sprite3D" parent="Flame"]
 visible = false
@@ -111,10 +115,10 @@ lifetime = 0.54
 preprocess = 0.6
 mesh = SubResource("FlameQuad")
 direction = Vector3(0, 1, 0)
-spread = 1.6
+spread = 1.0
 gravity = Vector3(0, 0.65, 0)
-initial_velocity_min = 1.28
-initial_velocity_max = 1.45
+initial_velocity_min = 1.32
+initial_velocity_max = 1.41
 color_ramp = SubResource("Age")
 
 [node name="Halo" type="MeshInstance3D" parent="Flame"]
@@ -122,7 +126,7 @@ cast_shadow = 0
 mesh = SubResource("GlowQuad")
 
 [node name="CandleLight" type="OmniLight3D" parent="."]
-position = Vector3(4.935, 4.35, -0.57)
+position = Vector3(4.935, 4.08, -0.57)
 light_color = Color(1, 0.73, 0.43, 1)
 light_energy = 5.2
 omni_range = 28.0
@@ -131,7 +135,7 @@ shadow_enabled = true
 shadow_bias = 0.035
 shadow_normal_bias = 0.25
 shadow_blur = 3.0
-shadow_opacity = 0.79
+shadow_opacity = 0.64
 omni_shadow_mode = 1
 
 [node name="ClassicLight" type="OmniLight3D" parent="."]
