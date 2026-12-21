@@ -49,6 +49,9 @@ func bake():
 		mat.set_shader_parameter("window_scale",1.0)
 		mat.set_shader_parameter("window_dir",window_light.basis.z)
 		mat.set_shader_parameter("bake_direction",candle.basis.z)
+	if "--graphics-only" in OS.get_cmdline_user_args():
+		await bake_graphics_button()
+		jobs.clear()
 	for job in jobs:
 		var kind = job.get_slice("_",0)
 		var lit = not job.ends_with("_unlit")
@@ -146,3 +149,30 @@ func match_silhouette(image: Image, kind: String, lit: bool):
 			var color = original.lerp(metal,0.78*metal.a)
 			color.a = original.a
 			image.set_pixel(x,y,color)
+
+# godot --windowed --script tools/bake_hand.gd -- --graphics-only
+func bake_graphics_button():
+	stage.size = Vector2i(1536,1536)
+	camera.position = Vector3(0,0,3)
+	camera.size = 1.75
+	var die = model(stage,"dice")
+	die.basis = Basis.looking_at(-Faces.NORMALS[0],Faces.NORMALS[2]).inverse()
+	die.rotate_y(-0.39)
+	die.rotate_x(0.33)
+	die.rotate_z(-0.09)
+	for style in ["classic","hd"]:
+		if style == "hd":
+			camera.environment.ambient_light_energy = 0.64
+			camera.environment.ambient_light_color = Color(0.83,0.87,0.99)
+			candle.light_energy = 1.27
+			candle.light_color = Color(1.0,0.90,0.68)
+			window_light.light_energy = 0.84
+		die.material_override = game.classic_materials.dice if style == "classic" else game.dice_materials[0]
+		stage.render_target_update_mode = SubViewport.UPDATE_ONCE
+		await RenderingServer.frame_post_draw
+		var image = stage.get_texture().get_image()
+		image.convert(Image.FORMAT_RGBA8)
+		image.resize(256,256,Image.INTERPOLATE_LANCZOS)
+		if image.save_png("res://assets/graphics_"+style+".png") != OK:
+			quit(1)
+			return

@@ -1,15 +1,16 @@
 extends TextureButton
 
-var frames: Array[Texture2D]
 var phase := 0.0
 
 func setup(game):
 	ignore_texture_size = true
+	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	stretch_mode = STRETCH_SCALE
 	mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	for i in range(1,26): frames.append(game.tex("fire1_%02d.png"%i))
+	texture_normal = preload("res://assets/graphics_classic.png")
 	material = ShaderMaterial.new()
-	material.shader = preload("res://shaders/graphics_flame.gdshader")
+	material.shader = preload("res://shaders/graphics_die.gdshader")
+	material.set_shader_parameter("hd",preload("res://assets/graphics_hd.png"))
 	pressed.connect(game.toggle_graphics,CONNECT_DEFERRED)
 	mouse_entered.connect(func():
 		if not game.touch_input: set_process(true))
@@ -31,7 +32,6 @@ func stop_preview():
 
 func _process(delta):
 	phase += delta
-	texture_normal = frames[int(phase*13)%25]
 	material.set_shader_parameter("phase",phase)
 
 func layout(classic: bool):

@@ -39,6 +39,12 @@ cp web/icons/{favicon,apple-touch-icon,skull-144,skull-192,skull-512}.png \
 test -s "$OUTPUT/index.html"
 test -s "$OUTPUT/index.wasm"
 test -s "$OUTPUT/index.pck"
+for style in classic hd; do
+    LC_ALL=C grep -aEq "graphics_${style}\.png-[[:xdigit:]]+\.ctex" "$OUTPUT/index.pck" || {
+        echo "Missing graphics button texture: $style" >&2
+        exit 1
+    }
+done
 
 if [ "${1:-}" = "--pages" ]; then
     exit 0

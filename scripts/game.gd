@@ -584,7 +584,11 @@ func _unhandled_input(event):
 		elif not travelling: quit_game()
 	if travelling: return
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
-		if flame_rect().has_point(event.position):
+		# Active buttons already consumed their clicks in the GUI.
+		if state == "result":
+			get_viewport().set_input_as_handled()
+			throw_pressed()
+		elif flame_rect().has_point(event.position):
 			dark = not dark
 			update_candle()
 
@@ -1020,6 +1024,7 @@ func texture_button(key: String, texture: Texture2D, p: Vector2, s: Vector2, act
 	t.position = p
 	t.size = s
 	t.disabled = locked
+	t.mouse_filter = Control.MOUSE_FILTER_IGNORE if locked and state == "result" else Control.MOUSE_FILTER_STOP
 	return t
 func text_label(key: String, value: String, p: Vector2, s: Vector2, counter := false):
 	if not controls.has(key):

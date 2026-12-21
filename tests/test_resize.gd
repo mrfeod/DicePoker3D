@@ -111,7 +111,27 @@ func run():
 				var was_dark = game.dark
 				game._unhandled_input(click)
 				if was_dark == game.dark: return fail("Candle missed at %s" % size)
+	game.config = TestSettings.new()
 	game.state = "result"
+	game.refresh()
+	var previous_style = game.classic
+	await tap(game.controls.GraphicsButton)
+	if game.state != "result" or game.classic == previous_style:
+		return fail("Graphics tap must only switch graphics")
+	await tap(game.controls.GraphicsButton)
+	var candle_before = game.dark
+	for point in [Vector2(3,root.size.y/2),game.controls.ResultScroll.get_global_rect().get_center(),game.controls.Rate.get_global_rect().get_center(),game.flame_rect().get_center()]:
+		game.state = "result"
+		game.refresh()
+		await click_at(point)
+		if game.state != "bet" or game.dark != candle_before:
+			return fail("Result click failed at %s" % point)
+	game.state = "result"
+	game.refresh()
+	await tap(game.controls.Throw)
+	if game.state != "bet": return fail("Tap on disabled throw must only dismiss")
+	game.state = "result"
+	game.refresh()
 	# All menu, gameplay, result and settings controls have now been created.
 	var buttons = game.ui.get_children() + game.options.get_children()
 	game._input(InputEventScreenTouch.new())
@@ -176,14 +196,16 @@ func run():
 		return fail("Return lost the menu angle")
 	game.config = TestSettings.new()
 	var graphics = game.controls.GraphicsButton
-	if graphics.is_processing(): return fail("Flames should be still before hover")
+	for sprite in [graphics.texture_normal,graphics.material.get_shader_parameter("hd")]:
+		if not sprite.get_image().has_mipmaps(): return fail("Missing graphics button mipmaps")
+	if graphics.is_processing(): return fail("Die should be still before hover")
 	graphics.mouse_entered.emit()
-	if not graphics.is_processing(): return fail("Flames did not animate on hover")
+	if not graphics.is_processing(): return fail("Die did not animate on hover")
 	game._input(InputEventScreenTouch.new())
 	if graphics.is_processing(): return fail("Touch kept cursor preview active")
 	game._input(InputEventMouseMotion.new())
 	graphics.mouse_exited.emit()
-	if graphics.is_processing() or graphics.phase != 0.0: return fail("Hover left a moving flame")
+	if graphics.is_processing() or graphics.phase != 0.0: return fail("Hover left a moving die")
 	var style = game.classic
 	var hotkey = InputEventKey.new()
 	hotkey.pressed = true
@@ -192,13 +214,15 @@ func run():
 	if style == game.classic: return fail("Physical G failed to switch graphics")
 	root.push_input(hotkey)
 	await tap(graphics)
-	if graphics.is_processing(): return fail("Touch left the fire animating")
+	if graphics.material.get_shader_parameter("classic") != game.classic: return fail("Die split did not follow graphics mode")
+	if graphics.is_processing(): return fail("Touch left the die animating")
 	await tap(graphics)
+	if graphics.material.get_shader_parameter("classic") != game.classic: return fail("Die split did not follow graphics mode")
 	var hover = InputEventMouseMotion.new()
 	hover.position = graphics.get_global_rect().get_center()
 	hover.global_position = hover.position
 	root.push_input(hover,true)
-	if not graphics.is_processing(): return fail("Mouse did not restart fire after touch")
+	if not graphics.is_processing(): return fail("Mouse did not restart die animation after touch")
 	var audio = game.music_enabled
 	await tap(game.controls.MenuSettings)
 	if not game.options.visible or game.ui.visible or game.music_enabled != audio:
@@ -301,7 +325,7 @@ func tap(button: BaseButton):
 		mouse.pressed = down
 		root.push_input(mouse,true)
 		if down and button.name == "GraphicsButton" and not button.is_processing():
-			fail("Missing fire press animation")
+			fail("Missing die press animation")
 		if down and button is Button and button.toggle_mode and not button.get_parent().highlighted(button):
 			fail("Missing switch press highlight")
 		if not down: root.push_input(touch,true)
