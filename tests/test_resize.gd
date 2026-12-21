@@ -9,7 +9,33 @@ func run():
 	game.music.stop()
 	if not game.ui.has_node("FullscreenButton"):
 		return fail("Missing fullscreen control on desktop")
+	game.set_classic(true)
+	game.refresh()
+	var classic_pose = game.camera.transform
 	game.new_game()
+	if game.travelling or game.showing_menu or game.ui.modulate.a != 1.0 or not fits(game):
+		return fail("Classic game must appear immediately")
+	game.menu()
+	if game.travelling or not game.showing_menu or game.ui.modulate.a != 1.0 or not game.camera.transform.is_equal_approx(classic_pose):
+		return fail("Classic menu must appear immediately")
+	game.set_classic(false)
+	game.refresh()
+	var menu_pose = game.camera.transform
+	game.new_game()
+	if game.travel_duration != game.TRAVEL_TIME or not game.camera.transform.is_equal_approx(menu_pose):
+		return fail("Starting the game jumped the camera")
+	game.update_travel(game.TRAVEL_TIME*0.25)
+	if game.camera.transform.is_equal_approx(menu_pose) or not game.showing_menu or not is_equal_approx(game.ui.modulate.a,0.5):
+		return fail("Menu did not fade during camera departure")
+	game.update_travel(game.TRAVEL_TIME*0.25)
+	if game.ui.modulate.a != 0.0 or game.showing_menu:
+		return fail("Visible interface swap")
+	game.update_travel(game.TRAVEL_TIME*0.25)
+	if not is_equal_approx(game.ui.modulate.a,0.5):
+		return fail("Game controls did not fade in")
+	game.update_travel(game.TRAVEL_TIME)
+	if game.travelling or game.ui.modulate.a != 1.0 or not fits(game):
+		return fail("Camera failed to arrive at the table")
 	seed(12)
 	for i in range(10): game.add_coin()
 	await create_timer(4.0).timeout
@@ -39,19 +65,15 @@ func run():
 			if not game.ui.has_node("FullscreenButton"):
 				return fail("Missing fullscreen control")
 			var toolbar = []
-			var row = game.ui.get_node("GraphicsButton").position.y
-			if state != "menu" and size.x < size.y*1.1:
-				var panel_bottom = -1.0
-				for child in game.ui.get_children():
-					if child is TextureRect and (child.texture == game.tex("frame_texture_1.png") or child.material == preload("res://assets/frame_texture_hd.tres")) and child.position.y < size.y/2:
-						panel_bottom = child.get_rect().end.y
-				if row != ceilf(panel_bottom):
-					return fail("Toolbar must sit below the opponent panel")
-			elif row != 0:
-				return fail("Toolbar must sit at the top edge")
+			var side = game.ui.get_node("GraphicsButton").size.x
 			for child in game.ui.get_children():
-				if child is TextureButton and child.position.y == row and child.position.x > size.x/2:
-					toolbar.append([child.position.x,child.size])
+				var rect = child.get_rect()
+				if child is TextureButton and rect.size == Vector2.ONE*side and rect.position.y < 3*side:
+					if rect.end.x != size.x or rect.position.y not in [0.0,side,2*side]:
+						return fail("Settings must stack at the upper right")
+					toolbar.append(rect)
+				elif rect.position.y < side and rect.end.x > size.x-side:
+					return fail("Control overlaps the top settings button")
 			if toolbar.size() != 3 or toolbar != toolbar_rects.get(size, toolbar):
 				return fail("Toolbar moved at %s in %s" % [size,state])
 			toolbar_rects[size] = toolbar
@@ -76,6 +98,8 @@ func run():
 				game._unhandled_input(click)
 				if was_dark == game.dark: return fail("Candle missed at %s" % size)
 	game.new_game()
+	game.update_travel(game.TRAVEL_TIME*0.7)
+	var midway = game.camera.transform
 	var mode = root.mode
 	var escape = InputEventKey.new()
 	escape.keycode = KEY_ESCAPE
@@ -83,6 +107,36 @@ func run():
 	game._unhandled_input(escape)
 	if game.state != "menu" or game.quitting or root.mode != mode:
 		return fail("Escape must return to menu without changing window mode")
+	if not game.camera.transform.is_equal_approx(midway):
+		return fail("Reversing the transition jumped the camera")
+	game.update_travel(game.TRAVEL_TIME*0.45)
+	if not game.showing_menu or not is_equal_approx(game.ui.modulate.a,0.5):
+		return fail("Return to menu did not fade in")
+	game.update_travel(game.TRAVEL_TIME)
+	if game.travelling or game.travel != 0.0 or game.ui.modulate.a != 1.0:
+		return fail("Menu transition did not finish")
+	# A rear view needs more time. Bound the visible yaw on both legs.
+	game.orbit = PI
+	game.refresh()
+	var rear = game.camera.basis
+	for entering in [true,false]:
+		if entering: game.new_game()
+		else: game.menu()
+		if game.travel_duration <= game.TRAVEL_TIME:
+			return fail("Rear view needs a slower orbit")
+		var previous = game.camera.basis.z
+		for frame in 300:
+			game.update_travel(1.0/60.0)
+			var current = game.camera.basis.z
+			var yaw = Vector2(previous.x,previous.z).angle_to(Vector2(current.x,current.z))
+			if absf(yaw)*60 > game.MAX_TURN_RATE+0.001:
+				return fail("Camera turn exceeded its speed limit")
+			previous = current
+			if not game.travelling: break
+		if game.travelling or (entering and not fits(game)):
+			return fail("Long transition missed its destination")
+	if not game.camera.basis.is_equal_approx(rear):
+		return fail("Return lost the menu angle")
 	escape.echo = true
 	game._unhandled_input(escape)
 	if game.quitting: return fail("Holding Escape quit the game")

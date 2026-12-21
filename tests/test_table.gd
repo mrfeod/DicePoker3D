@@ -96,6 +96,8 @@ func run():
 		var expected = material.get_shader_parameter("surface").get_size()
 		if material == game.materials.table:
 			expected *= 0.5
+		if material == game.materials.dice:
+			expected = Vector2(1024,1024)
 		if not relief or relief.get_size() != expected:
 			return fail("Missing or mismatched relief map")
 	if not game.candle_light.shadow_enabled or not (game.candle_light.shadow_caster_mask & candle.layers) or candle.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF:
@@ -117,6 +119,9 @@ func run():
 			return fail("Missing flame transition")
 		if game.contact_level <= 0.0 or game.contact_level >= 1.0:
 			return fail("Contact shadow did not fade with the flame")
+		for mat in [game.die_faces.icons,game.die_faces.frame]+game.dice_materials:
+			if not is_equal_approx(mat.get_shader_parameter("flame_level"),game.contact_level):
+				return fail("HD hand and pip highlights must fade with the flame")
 		if not lit:
 			var fading = game.flame_level
 			click.position = game.camera.unproject_position(game.flame.position)
@@ -156,7 +161,7 @@ func run():
 			return fail("Flame and light out of sync")
 		if not game.get_node("WindowLight").visible or game.get_node("WindowLight").light_energy <= 0.0:
 			return fail("Window light must stay on in HD")
-		if game.die_faces.faces[0].atlas != (game.die_faces.LIT if lit else game.die_faces.UNLIT):
+		if game.die_faces.level != float(lit):
 			return fail("Hand lighting out of sync")
 		if (game.wax.get_shader_parameter("heat") > 0.0) != lit:
 			return fail("Wax glow out of sync")
@@ -198,9 +203,15 @@ func run():
 	var woke = false
 	var positions = game.coins.map(func(c): return c.position)
 	for i in range(20):
-		game.roll(0,range(5-i%5),game.generation)
+		var slots = range(5-i%5)
+		if i == 19: slots = [3]
+		var player = 1 if i == 19 else 0
+		var ids = game.die_ids[player].duplicate()
+		game.roll(player,slots,game.generation)
 		for index in range(game.dice.size()):
 			var die = game.dice[index]
+			if die.get_node("Surface").material_override != game.dice_materials[ids[slots[index]]]:
+				return fail("Wrong marble pattern on thrown die")
 			if not is_equal_approx(die.position.y,4.0+0.2*index):
 				return fail("Unexpected release height")
 			if die.angular_velocity.length() > 11.01 or die.linear_velocity.length() > 9.1:
@@ -244,6 +255,10 @@ func run():
 					var screen = game.camera.unproject_position(die.global_transform * local)
 					if not root.get_visible_rect().has_point(screen):
 						return fail(str(screen))
+		for j in slots.size():
+			var sorted_index = game.die_ids[player].find(ids[slots[j]])
+			if sorted_index < 0 or game.hands[player][sorted_index] != game.top_value(game.dice[j]):
+				return fail("Sorting separated the face from its marble pattern")
 		if not game.roll_settled():
 			return fail("Scored before the dice settled")
 	if not woke or positions == game.coins.map(func(c): return c.position):
@@ -285,15 +300,26 @@ func run():
 	game.next_round()
 	await process_frame
 	var previews = game.die_faces
-	if previews.faces.size() != 6:
+	if previews.faces.size() != 60:
 		return fail("Missing rendered faces")
-	for i in range(6):
+	for i in 60:
 		var face = previews.faces[i]
-		var tile = Vector2(i%3,floori(i/3.0)) * previews.TILE
+		var tile = Vector2(i%8,i/8) * previews.TILE
+		if game.dice_materials[i/6].get_shader_parameter("die_index") != i/6:
+			return fail("HD dice must have distinct sets of six faces")
 		if face.atlas != previews.LIT or face.region.position != tile:
 			return fail("Wrong 3D preview tile")
 	game.state = "swap"
 	game.hands = [[1,2,3,4,5],[6,5,4,3,2]]
+	game.refresh()
+	game.swap(2)
+	for tick in 3: await process_frame
+	if game.lifts.get(2,0.0) <= 0.0 or game.lifts[2] >= 1.0:
+		return fail("Selection skipped the lift animation")
+	game.swap(2)
+	for tick in 12: await process_frame
+	if not game.lifts.is_empty() or not game.selected.is_empty():
+		return fail("Quick deselection left a die raised")
 	var normal = []
 	for selection in [[],[0,1,2,3,4]]:
 		game.selected = selection
@@ -306,11 +332,15 @@ func run():
 			if child is TextureButton and child.texture_normal is AtlasTexture:
 				var face = child.texture_normal
 				var value = game.hands[floori(count/5.0)][count%5]
-				if face != previews.faces[value-1]:
+				if face != previews.faces[count*6+value-1] or child.material != previews.icons:
 					return fail("Wrong face for hand value")
 				var marked = count < 5 and count in selection
-				if (child.self_modulate.r < 1.0) != marked:
-					return fail("Incorrect selection tint")
+				if child.has_node("RaisedFace") != marked or child.self_modulate.r != 1.0:
+					return fail("Incorrect raised die selection")
+				if marked:
+					var raised = child.get_node("RaisedFace")
+					if raised.position.y >= 0 or raised.scale.x <= 1.0 or raised.material != previews.icons:
+						return fail("Raised die lost its lift or lighting")
 				var rect = child.get_rect()
 				if not is_equal_approx(rect.size.x,rect.size.y) or not Rect2(Vector2.ZERO,face.atlas.get_size()).encloses(face.region):
 					return fail(str([rect,face.region,face.atlas.get_size()]))
@@ -325,17 +355,23 @@ func run():
 		if count != 10:
 			return fail("Missing dice buttons")
 	for lit in [false,true]:
+		if game.ui.get_children().filter(func(c): return c.material == previews.frame).size() != 2:
+			return fail("Both frames must follow the candle")
 		var hand = game.hands.duplicate(true)
 		game.dark = not lit
 		game.update_candle()
-		var atlas = previews.LIT if lit else previews.UNLIT
-		if atlas.get_size() != Vector2(4,2)*previews.TILE:
+		game.update_flame(0.12 if not lit else 0.18)
+		if not is_equal_approx(previews.level,0.5):
+			return fail("Hand icons snapped to endpoint")
+		game.update_flame(0.4)
+		var atlas = previews.LIT
+		if atlas.get_size() != Vector2(8,8)*previews.TILE or previews.UNLIT.get_size() != atlas.get_size():
 			return fail("Unexpected hand atlas size")
 		for row in range(2):
 			var icon = [previews.coin,previews.pile][row]
-			if icon.atlas != atlas or icon.region.position != Vector2(3,row)*previews.TILE:
+			if icon.atlas != atlas or icon.region.position != Vector2(4+row,7)*previews.TILE:
 				return fail("Money icon lighting or position changed")
-			if game.ui.get_children().filter(func(c): return c is TextureRect and c.texture == icon).size() != 2:
+			if game.ui.get_children().filter(func(c): return c is TextureRect and c.texture == icon and c.material == previews.icons).size() != 2:
 				return fail("Money icon missing from a panel")
 		var count = 0
 		for child in game.ui.get_children():
@@ -343,8 +379,8 @@ func run():
 				var face = child.texture_normal
 				if face.atlas != atlas or [child.get_rect(),face.region] != normal[count]:
 					return fail("Candle changed hand geometry or used wrong atlas")
-				if (child.self_modulate.r < 1.0) != (count < 5):
-					return fail("Candle changed selection tint")
+				if child.has_node("RaisedFace") != (count < 5):
+					return fail("Candle changed raised selection")
 				count += 1
 		if count != 10 or game.hands != hand: return fail("Candle changed hand")
 	game.set_classic(true)

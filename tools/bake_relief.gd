@@ -3,7 +3,7 @@
 extends SceneTree
 
 func _initialize():
-	for name in ["table","coin","cube"]:
+	for name in ["table","coin"]:
 		var file = name+"_texture_hd.png" if name == "table" else name+"_texture_1.png"
 		var source = Image.load_from_file("res://assets/"+file)
 		var w = source.get_width()
@@ -13,9 +13,6 @@ func _initialize():
 			for x in w:
 				var c = source.get_pixel(x,y)
 				var luma = c.r*0.3+c.g*0.6+c.b*0.1
-				if name == "cube":
-					# Deep recesses for pips, much shallower cracks in the bone.
-					luma = 0.65*smoothstep(0.1,0.8,luma)+0.35*luma
 				heights.append(luma)
 		var packed = Image.create(w,h,false,Image.FORMAT_RGB8)
 		var strength = 0.12 if name == "table" else 0.45

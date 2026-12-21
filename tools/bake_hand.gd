@@ -26,6 +26,7 @@ func bake():
 	root.add_child(game)
 	game.music.stop()
 	game.set_classic(false)
+	game.set_process(false)
 	stage.own_world_3d = true
 	stage.msaa_3d = Viewport.MSAA_4X
 	stage.transparent_bg = true
@@ -44,7 +45,12 @@ func bake():
 	for lit in [true,false]:
 		var path = "res://assets/hand_%s.png" % ("lit" if lit else "unlit")
 		candle.visible = lit
-		var atlas = Image.create(4*TILE,2*TILE,false,Image.FORMAT_RGBA8)
+		for mat in game.dice_materials:
+			mat.set_shader_parameter("hand_bake",true)
+			mat.set_shader_parameter("window_dir",window_light.basis.z)
+			mat.set_shader_parameter("candle_source",candle.basis.z)
+			mat.set_shader_parameter("flame_level",float(lit))
+		var atlas = Image.create(Faces.GRID*TILE,Faces.GRID*TILE,false,Image.FORMAT_RGBA8)
 		if coins_only:
 			if atlas.load(path) != OK:
 				quit(1)
@@ -56,10 +62,10 @@ func bake():
 			var target = Vector2i.ZERO
 			var size = Vector2i(TILE,TILE)
 			if kind == "dice":
-				size = Vector2i(3,2)*TILE
+				size = Vector2i.ONE*Faces.GRID*TILE
 				arrange_dice(group)
 			else:
-				target = Vector2i(3,0 if kind == "coin" else 1)*TILE
+				target = Faces.tile_origin(Faces.COIN if kind == "coin" else Faces.COIN+1)
 				arrange_coins(group,kind=="pile")
 			stage.size = size*2
 			stage.render_target_update_mode = SubViewport.UPDATE_ONCE
@@ -83,16 +89,19 @@ func bake():
 func arrange_dice(group):
 	camera.position = Vector3(0,0,3)
 	camera.look_at(Vector3.ZERO)
-	camera.size = 2*SPACING
+	camera.size = Faces.GRID*SPACING
 	candle.shadow_enabled = false
 	candle.light_energy = 1.0
 	window_light.light_energy = 0.55
-	for i in range(Faces.NORMALS.size()):
+	for tile in Faces.COIN:
+		var i = tile%6
 		var normal = Faces.NORMALS[i]
 		var up = Vector3.FORWARD if absf(normal.y)>0.5 else Vector3.UP
 		var die = model(group,"dice")
+		die.material_override = game.dice_materials[tile/6]
 		die.basis = Basis.looking_at(-normal,up).inverse()
-		die.position = Vector3(i%3-1,0.5-floori(i/3.0),0)*SPACING
+		var half = (Faces.GRID-1)*0.5
+		die.position = Vector3(tile%Faces.GRID-half,half-tile/Faces.GRID,0)*SPACING
 
 func model(group,kind):
 	var instance = MeshInstance3D.new()
