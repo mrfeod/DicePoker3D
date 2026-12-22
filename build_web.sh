@@ -34,6 +34,7 @@ mkdir -p "$OUTPUT"
 cp assets/boot.png "$OUTPUT/index.png"
 cp web/icons/{favicon,apple-touch-icon,skull-144,skull-192,skull-512}.png \
     web/manifest.webmanifest "$OUTPUT/"
+cp web/icons/apple-touch-icon.png "$OUTPUT/apple-touch-icon-180x180.png"
 
 # Verify output
 test -s "$OUTPUT/index.html"
