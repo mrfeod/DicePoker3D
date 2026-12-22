@@ -1,5 +1,6 @@
 shader_type spatial;
 render_mode cull_disabled;
+uniform float candle_time;
 #include "candle_shadow.gdshaderinc"
 #include "piece_shadow.gdshaderinc"
 #include "table_shadow_uv.gdshaderinc"
@@ -29,7 +30,7 @@ void fragment() {
 	vec2 offset = VERTEX.xy*(plume.z/VERTEX.z)-plume.xy;
 	float air = hd_flame.w*(1.0-smoothstep(0.04,0.34,abs(offset.x))) *
 		smoothstep(0.28,0.56,offset.y)*(1.0-smoothstep(0.6,1.5,offset.y));
-	vec2 uv = UV + 0.00056*air*sin(offset.y*18.0-TIME*8.0)*vec2(0.5,1.0);
+	vec2 uv = UV + 0.00056*air*sin(offset.y*18.0-candle_time*8.0)*vec2(0.5,1.0);
 	vec3 wood = texture(surface, uv, 1.45).rgb;
 	vec3 grain = texture(relief_map, uv, 0.8).rgb;
 	float rounded = UV2.y * (1.0-smoothstep(10.0,16.0,UV2.x));

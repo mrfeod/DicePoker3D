@@ -46,6 +46,8 @@ for style in classic hd; do
     }
 done
 
+python3 tools/build_offline.py "$OUTPUT"
+
 if [ "${1:-}" = "--pages" ]; then
     exit 0
 fi

@@ -68,6 +68,8 @@ html, body, #canvas, #loading { margin: 0; width: 100%; height: 100%; overflow: 
 </style>
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
 <link rel="manifest" href="manifest.webmanifest">
 $GODOT_HEAD_INCLUDE
 </head>
@@ -82,6 +84,32 @@ $GODOT_HEAD_INCLUDE
 	<div id="error" role="alert"></div>
 </div>
 <noscript>JavaScript is required to play.</noscript>
+<script>
+const offline = window.isSecureContext && navigator.serviceWorker;
+const initialWorker = offline && offline.controller;
+function reloadUpdatedBuild() {
+	if (offline.controller && offline.controller !== initialWorker) location.reload();
+}
+async function checkRelease() {
+	const registration = await offline.getRegistration('./');
+	if (!registration) return;
+	await registration.update();
+	const worker = registration.installing || registration.waiting;
+	if (!worker) return;
+	await new Promise(resolve => {
+		function changed() {
+			if (worker.state === 'activated' || worker.state === 'redundant') {
+				worker.removeEventListener('statechange', changed);
+				resolve();
+			}
+		}
+		worker.addEventListener('statechange', changed);
+		changed();
+	});
+}
+if (initialWorker) offline.addEventListener('controllerchange', reloadUpdatedBuild);
+const updateCheck = initialWorker ? checkRelease().catch(() => {}) : null;
+</script>
 <script src="$GODOT_URL"></script>
 <script>
 // Compatibility mouse events after a tap retain the last real pointer type.
@@ -136,6 +164,7 @@ if (NativeAudioContext) {
 	};
 	// Capture the state before Godot resumes audio and handles the same press.
 	function rememberAudio(event) {
+		if (backgrounded) { event.stopImmediatePropagation(); return; }
 		if (event.repeat) return;
 		const audio = window.diceAudio;
 		window.diceAudioBlocked = !!audio && audio.state !== 'running';
@@ -144,7 +173,32 @@ if (NativeAudioContext) {
 	window.addEventListener('pointerdown', rememberAudio, true);
 	window.addEventListener('keydown', rememberAudio, true);
 }
+// Keep the game and Web Audio in sync, including Safari page-cache restores.
+let resumeAudio = false;
+let backgrounded = document.hidden;
+function setBackground(hidden) {
+	backgrounded = hidden;
+	window.dispatchEvent(new CustomEvent('dicevisibility', {detail: hidden}));
+	const audio = window.diceAudio;
+	if (!audio) return;
+	if (hidden && audio.state === 'running') {
+		resumeAudio = true;
+		audio.suspend().catch(() => {});
+	} else if (!hidden && resumeAudio) {
+		resumeAudio = false;
+		audio.resume().catch(() => {});
+	}
+}
+document.addEventListener('visibilitychange', () => setBackground(document.hidden));
+window.addEventListener('pagehide', () => setBackground(true));
+window.addEventListener('pageshow', () => setBackground(document.hidden));
+
 async function start() {
+	// Check in parallel with index.js, but keep the offline launch responsive.
+	if (updateCheck) {
+		await Promise.race([updateCheck, new Promise(resolve => setTimeout(resolve, 1500))]);
+		if (offline.controller && offline.controller !== initialWorker) return;
+	}
 	const missing = Engine.getMissingFeatures({threads: $GODOT_THREADS_ENABLED});
 	if (missing.length) throw new Error(missing.join('\n'));
 	const pack = config.mainPack || config.executable + '.pck';
@@ -160,8 +214,14 @@ async function start() {
 	await warmed;
 	// Let the first real menu frame and the end of the fuse reach the screen.
 	await new Promise(resolve => setTimeout(resolve, 230));
+	// Never discard a game in progress when another tab installs a new release.
+	if (initialWorker) offline.removeEventListener('controllerchange', reloadUpdatedBuild);
 	delete window.diceLoading;
 	document.getElementById('loading').remove();
+	if (offline && !initialWorker) {
+		navigator.serviceWorker.register('./sw.js', {updateViaCache: 'none'})
+			.catch(error => console.warn('Offline installation unavailable', error));
+	}
 }
 start().catch(error => {
 	fuse.hidden = true;

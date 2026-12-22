@@ -36,6 +36,7 @@ var music: AudioStreamPlayer
 var music_enabled := true
 var options = preload("res://scripts/options.gd").new()
 var web_audio
+var visibility_changed_web
 var audio_changed
 var quitting = false
 var generation = 0
@@ -137,6 +138,9 @@ func _ready():
 	if OS.has_feature("web"):
 		# Stream the long Ogg instead of allocating full-length PCM buffers on first input.
 		music.playback_type = AudioServer.PLAYBACK_TYPE_STREAM
+		visibility_changed_web = JavaScriptBridge.create_callback(on_web_visibility)
+		browser_window.addEventListener("dicevisibility",visibility_changed_web)
+		get_tree().paused = browser_window.document.hidden
 		web_audio = JavaScriptBridge.get_interface("diceAudio")
 		if web_audio != null:
 			audio_changed = JavaScriptBridge.create_callback(on_audio_changed)
@@ -177,8 +181,13 @@ func _exit_tree():
 	for pool in [spare_dice,spare_coins]:
 		for body in pool: body.free()
 		pool.clear()
+	if visibility_changed_web != null:
+		browser_window.removeEventListener("dicevisibility",visibility_changed_web)
 	if web_audio != null:
 		web_audio.removeEventListener("statechange",audio_changed)
+
+func on_web_visibility(args):
+	get_tree().paused = args[0].detail
 
 func on_audio_changed(_args):
 	sync_music.call_deferred()
@@ -426,6 +435,8 @@ func update_flame(delta: float, force := false):
 	hd_flame = Vector4(pos.x,pos.y,pos.z,level)
 	RenderingServer.global_shader_parameter_set("hd_flame",hd_flame)
 	$Flame/Fire.mesh.material.set_shader_parameter("drift",drift)
+	$Flame/Fire.mesh.material.set_shader_parameter("candle_time",clock)
+	materials.table.set_shader_parameter("candle_time",clock)
 	$Flame/Halo.scale = Vector3.ONE * maxf(0.001,intensity)
 	wax.set_shader_parameter("heat",intensity)
 
@@ -758,7 +769,7 @@ func add_coin():
 	next_drop = clock+delay+0.12
 	if delay > 0:
 		# A cancelled bet can reuse the same body before this timer expires.
-		var timer = get_tree().create_timer(delay)
+		var timer = get_tree().create_timer(delay,false)
 		pending_drops[coin] = timer
 		await timer.timeout
 		if pending_drops.get(coin) != timer: return
@@ -893,6 +904,7 @@ func roll(who: int, indices: Array, token: int):
 	var still = 0.0
 	while true:
 		await get_tree().physics_frame
+		if get_tree().paused: continue
 		if token != generation: return
 		if walls_active:
 			if not can_release_walls(): continue
@@ -907,7 +919,7 @@ func roll(who: int, indices: Array, token: int):
 				shift_balance(die)
 				shifted.append(die)
 		if shifted.is_empty(): break
-		await get_tree().create_timer(SHIFT_SECONDS,true,true).timeout
+		await get_tree().create_timer(SHIFT_SECONDS,false,true).timeout
 		if token != generation: return
 		for die in shifted:
 			die.center_of_mass = Vector3.ZERO
@@ -933,7 +945,7 @@ func throw_pressed():
 		pay(1,mini(money[1],bets[0]))
 		await roll(0,[0,1,2,3,4],token)
 		if token != generation: return
-		await get_tree().create_timer(0.45).timeout
+		await get_tree().create_timer(0.45,false).timeout
 		if token != generation: return
 		await roll(1,[0,1,2,3,4],token)
 		if token != generation: return
