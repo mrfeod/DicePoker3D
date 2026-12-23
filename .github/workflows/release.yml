@@ -1,0 +1,168 @@
+name: Publish native release
+
+on:
+  push:
+    tags: ['[0-9]+.[0-9]+', '[0-9]+.[0-9]+.[0-9]+']
+
+concurrency:
+  group: native-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  engine:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linuxbsd
+            runner: ubuntu-24.04
+          - platform: windows
+            runner: ubuntu-24.04
+          - platform: macos
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: tools
+      - uses: actions/checkout@v6
+        with:
+          repository: godotengine/godot
+          ref: f62fdbde15035c5576dad93e586201f4d41ef0cb  # 4.5.1-stable
+          path: engine
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install scons==4.8.1
+      - name: Install Linux toolchain
+        if: matrix.platform == 'linuxbsd'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y clang lld libwayland-dev libxkbcommon-dev libgl-dev libx11-dev libxcursor-dev libxinerama-dev libxi-dev libxrandr-dev libasound2-dev libpulse-dev libudev-dev libdbus-1-dev libfontconfig1-dev
+      - name: Install LLVM-MinGW
+        if: matrix.platform == 'windows'
+        working-directory: ${{ runner.temp }}
+        run: |
+          package=llvm-mingw-20250910-ucrt-ubuntu-22.04-x86_64
+          curl -fL --max-time 180 --retry 3 "https://github.com/mstorsjo/llvm-mingw/releases/download/20250910/$package.tar.xz" -o llvm.tar.xz
+          echo 'f83556c9ffa4d4291fadea1a0776c1383332dacdf4d7fbdf974c2928cb32c6f7  llvm.tar.xz' | sha256sum -c -
+          tar -xf llvm.tar.xz
+          echo "$PWD/$package/bin" >> "$GITHUB_PATH"
+      - name: Compile the game-specific release template
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          python tools/build_engine.py "$PLATFORM" engine "$(python -c 'import os; print(os.cpu_count())')"
+          mkdir templates
+          case "$PLATFORM" in
+            linuxbsd)
+              strip -o templates/linux_release.x86_64 engine/bin/godot.linuxbsd.template_release.x86_64.llvm
+              ;;
+            windows)
+              x86_64-w64-mingw32-strip -o templates/windows_release_x86_64.exe engine/bin/godot.windows.template_release.x86_64.llvm.exe
+              ;;
+            macos)
+              app=macos_template.app
+              cp -R "engine/misc/dist/$app" .
+              mkdir -p "$app/Contents/MacOS"
+              strip -x -o "$app/Contents/MacOS/godot_macos_release.arm64" engine/bin/godot.macos.template_release.arm64
+              zip -qr templates/macos-arm64.zip "$app"
+              ;;
+          esac
+          ls -lh templates
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine-${{ matrix.platform }}
+          path: templates/
+          if-no-files-found: error
+          retention-days: 2
+
+  build:
+    needs: engine
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: engine-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/templates
+      - name: Install the export editor and compiled templates
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fL --retry 3 https://github.com/godotengine/godot-builds/releases/download/4.5.1-stable/Godot_v4.5.1-stable_macos.universal.zip -o editor.zip
+          echo '65c27959d02aaacfc131ec7ecb90179ba8045200cb02982bf2be96d117010b8a  editor.zip' | shasum -a 256 -c -
+          ditto -x -k editor.zip .
+          echo "GODOT=$PWD/Godot.app/Contents/MacOS/Godot" >> "$GITHUB_ENV"
+          echo "GODOT_ARM64_TEMPLATE=$PWD/templates/macos-arm64.zip" >> "$GITHUB_ENV"
+          dest="$HOME/Library/Application Support/Godot/export_templates/4.5.1.stable"
+          mkdir -p "$dest"
+          cp templates/windows_release_x86_64.exe templates/linux_release.x86_64 "$dest/"
+      - name: Export and verify Windows x86-64, Linux x86-64 and macOS ARM64
+        run: bash deploy.sh --release
+      - name: Start the packaged macOS game
+        working-directory: ${{ runner.temp }}
+        run: |
+          unzip -q "$GITHUB_WORKSPACE/output/release/DicePoker3D-macos-arm64.zip"
+          bash "$GITHUB_WORKSPACE/tools/check_native.sh" "Dice Poker 3D.app/Contents/MacOS/Dice Poker 3D"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native
+          path: output/release/
+          compression-level: 0
+          retention-days: 3
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: native
+      - uses: actions/checkout@v6
+        with:
+          path: project
+          sparse-checkout: tools
+          persist-credentials: false
+      - name: Verify Windows architecture and start the packaged Linux game
+        run: |
+          unzip -q DicePoker3D-windows-x86_64.zip
+          file 'Dice Poker 3D.exe' | grep -E 'PE32.*x86-64'
+          unzip -q DicePoker3D-linux-x86_64.zip
+          bash project/tools/check_native.sh './Dice Poker 3D.x86_64'
+      - name: Publish verified archives on GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --check SHA256SUMS
+          title="Dice Poker 3D $GITHUB_REF_NAME"
+          notes="Download and extract the archive for Windows x86-64, Linux x86-64 or macOS Apple Silicon. The macOS app is ad hoc signed, without notarization. [Play in your browser](https://mrfeod.github.io/DicePoker3D/)."
+          export GH_REPO="$GITHUB_REPOSITORY"
+          trailer="https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/media/gameplay.webp"
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --clobber *.zip SHA256SUMS
+            gh release view "$GITHUB_REF_NAME" --json body --jq .body > notes.md
+            python3 - "$trailer" <<'PY'
+          from pathlib import Path
+          import re, sys
+          path = Path("notes.md")
+          body = path.read_text()
+          image = f'<img width="854" height="480" alt="Dice Poker 3D gameplay in Classic and HD" src="{sys.argv[1]}" />'
+          pattern = r'<img [^>]*alt="(?:DicePoker3D-576|Dice Poker 3D gameplay in Classic and HD)"[^>]*>'
+          updated, count = re.subn(pattern, image, body, count=1)
+          path.write_text(updated if count else body.rstrip() + "\n\n" + image + "\n")
+          PY
+            gh release edit "$GITHUB_REF_NAME" --notes-file notes.md
+          else
+            notes=$(printf '%s\n\n![Dice Poker 3D gameplay](%s)' "$notes" "$trailer")
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "$title" --notes "$notes" *.zip SHA256SUMS
+          fi

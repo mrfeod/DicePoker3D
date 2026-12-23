@@ -1,6 +1,9 @@
 # Dice Poker 3D
 
 [![Play in browser](https://img.shields.io/badge/%E2%96%B6_Play_in_browser-965126?style=flat-square)](https://mrfeod.github.io/DicePoker3D/)
+[![Windows x64](https://img.shields.io/badge/Windows-x64-87552e?logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyMSAyMSI%2BPHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0wIDBoMTB2MTBIMHptMTEgMGgxMHYxMEgxMXpNMCAxMWgxMHYxMEgwem0xMSAwaDEwdjEwSDExeiIvPjwvc3ZnPg%3D%3D&labelColor=36281e&style=flat-square)](https://github.com/mrfeod/DicePoker3D/releases/latest/download/DicePoker3D-windows-x86_64.zip)
+[![Linux x64](https://img.shields.io/badge/Linux-x64-87552e?logo=linux&logoColor=white&labelColor=36281e&style=flat-square)](https://github.com/mrfeod/DicePoker3D/releases/latest/download/DicePoker3D-linux-x86_64.zip)
+[![macOS ARM64](https://img.shields.io/badge/macOS-ARM64-87552e?logo=apple&logoColor=white&labelColor=36281e&style=flat-square)](https://github.com/mrfeod/DicePoker3D/releases/latest/download/DicePoker3D-macos-arm64.zip)
 
 <img width="854" height="480" alt="Dice Poker 3D gameplay in Classic and HD" src="media/gameplay.webp" />
 
