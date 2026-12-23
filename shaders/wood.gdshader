@@ -1,5 +1,6 @@
 shader_type spatial;
 render_mode cull_disabled;
+uniform float piece_opacity = 1.0;
 uniform float candle_time;
 #include "candle_shadow.gdshaderinc"
 #include "piece_shadow.gdshaderinc"
@@ -63,6 +64,7 @@ void fragment() {
 	} else if (pieces_present) {
 		pieces = piece_light(world_point,hd_flame.w);
 	}
+	pieces = mix(vec2(1.0),pieces,piece_opacity);
 	visibility_map = candle_visibility(world_point,hd_flame.xz)*pieces;
 	contact = baked.b*mix(0.56,1.0,smoothstep(0.56,1.19,distance(world_point.xz,candle_base)));
 	ALBEDO = contact * wood * vec3(0.96,0.88,0.79) * (1.0 - joint_depth*0.94);

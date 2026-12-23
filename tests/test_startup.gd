@@ -82,6 +82,23 @@ func run():
 		press(KEY_ENTER)
 		if game.state != "rolling": return fail("Enter did not start the throw")
 		game.menu()
+		if not game.pending_drops.is_empty(): return fail("Menu kept queued drops")
+		if classic:
+			if game.fading_pieces or not game.dice.is_empty() or not game.coins.is_empty():
+				return fail("Classic exit should clear the table immediately")
+		else:
+			game.update_travel(game.travel_duration*0.25)
+			if not game.fading_pieces or game.dice.is_empty() or game.coins.is_empty():
+				return fail("HD pieces disappeared before the UI faded")
+			for body in game.dice + game.coins:
+				var surface = body.get_node("Surface").material_override
+				var contact = body.get_node("Contact").mesh.material
+				for material in [surface,contact,game.materials.table,game.wax]:
+					if not is_equal_approx(material.get_shader_parameter("piece_opacity"),game.ui.modulate.a):
+						return fail("Piece or shadow opacity diverged from UI")
+			game.update_travel(game.travel_duration*0.25)
+			if game.fading_pieces or game.shadows.active or game.spare_dice.size()!=5 or game.spare_coins.size()!=40:
+				return fail("Pieces or shadows survived the fade")
 		await create_timer(2.5).timeout
 		if game.spare_coins.size() != 40 or not game.pending_drops.is_empty():
 			return fail("Cancelled keyboard bets left coins waiting to drop")

@@ -118,6 +118,8 @@ func run():
 	await tap(game.controls.GraphicsButton)
 	if game.state != "result" or game.classic == previous_style:
 		return fail("Graphics tap must only switch graphics")
+	if not game.transition.active or game.transition.diagonal or not game.transition.hud:
+		return fail("The result screen needs a live full-frame blend")
 	await tap(game.controls.GraphicsButton)
 	var candle_before = game.dark
 	for point in [Vector2(3,root.size.y/2),game.controls.ResultScroll.get_global_rect().get_center(),game.controls.Rate.get_global_rect().get_center(),game.flame_rect().get_center()]:
@@ -212,7 +214,17 @@ func run():
 	hotkey.physical_keycode = KEY_G
 	root.push_input(hotkey)
 	if style == game.classic: return fail("Physical G failed to switch graphics")
+	var mix = game.transition
+	if not mix.active or not mix.diagonal or mix.world_3d == game.get_world_3d():
+		return fail("Menu transition requires a separate classic view and diagonal wipe")
+	game._process(mix.MENU_SECONDS * 0.5)
+	if not is_equal_approx(mix.phase,0.5): return fail("Menu wipe missed midpoint")
 	root.push_input(hotkey)
+	if not is_equal_approx(mix.phase,0.5) or game.classic != style:
+		return fail("Reversing the wipe caused a jump")
+	game._process(mix.MENU_SECONDS)
+	if mix.active or mix.overlay.visible or mix.render_target_update_mode != SubViewport.UPDATE_DISABLED:
+		return fail("Classic viewport still rendering after transition")
 	await tap(graphics)
 	if graphics.material.get_shader_parameter("classic") != game.classic: return fail("Die split did not follow graphics mode")
 	if graphics.is_processing(): return fail("Touch left the die animating")

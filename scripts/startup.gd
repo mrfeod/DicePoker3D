@@ -133,6 +133,9 @@ func prepare(game):
 		if not classic: game.shadows.sync(dice,[coin],true)
 		await RenderingServer.frame_post_draw
 		if not classic:
+			for body in dice + [coin]:
+				var surface = body.get_node("Surface")
+				surface.material_override = game.fade_materials[surface.material_override]
 			game.shadows.filter_table()
 			await RenderingServer.frame_post_draw
 			game.shadows.sync([],[],true)
@@ -160,8 +163,12 @@ func prepare(game):
 	game.hands = [[],[]]
 	game.state = "menu"
 	game.refresh()
+	# Compile the composite and allocate its viewport while the cover is up.
+	game.transition.begin(game.classic)
+	game.transition.sync_view(0.0)
 	progress(0.98)
 	await RenderingServer.frame_post_draw
+	game.transition.stop()
 	if fuse and DisplayServer.get_name() != "headless":
 		fuse.advance(1.0)
 		await fuse.transition.finished

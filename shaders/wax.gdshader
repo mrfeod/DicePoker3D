@@ -2,6 +2,7 @@ shader_type spatial;
 render_mode cull_disabled, ambient_light_disabled;
 
 #include "piece_shadow.gdshaderinc"
+uniform float piece_opacity = 1.0;
 uniform vec3 room_light;
 uniform vec3 window_light;
 uniform vec3 fire_light;
@@ -39,6 +40,7 @@ void fragment() {
 	vec2 incoming = piece_light((MODEL_MATRIX*vec4(local_pos,1.0)).xyz,heat);
 	vec3 amplitude = texture(bounce_map,UV).rgb;
 	vec3 indirect = amplitude*amplitude;
+	incoming = mix(vec2(1.0),incoming,piece_opacity);
 	flame_visibility = baked.a*incoming.y;
 	// The wick has a dedicated UV island on the modern mesh.
 	float wick = step(0.88,UV.x)*step(0.87,UV.y);

@@ -1,6 +1,7 @@
 shader_type spatial;
 render_mode unshaded, cull_disabled, blend_mix, depth_draw_never, shadows_disabled;
 
+uniform float piece_opacity = 1.0;
 uniform float rest_height;
 uniform float radius;
 uniform vec3 source_position;
@@ -31,5 +32,5 @@ void fragment() {
 	float distance_to_axis = length(delta-t*tail);
 	float soft = 0.20*(1.0-smoothstep(0.22,1.0,distance_to_axis))*(1.0-0.65*t);
 	ALBEDO = vec3(0.023,0.012,0.01);
-	ALPHA = strength*max(contact,flame_level*soft*min(length(tail),1.0));
+	ALPHA = piece_opacity*strength*max(contact,flame_level*soft*min(length(tail),1.0));
 }

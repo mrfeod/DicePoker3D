@@ -49,7 +49,10 @@ const EMBER_SECONDS = 2.2
 const COOL_SECONDS = 16.0
 const SET_SECONDS = 5.0
 @export var classic_environment: Environment
-var classic = false
+# The selection changes immediately; the main renderer stays HD during a mix.
+var classic := false
+var render_classic := false
+var transition = preload("res://scripts/graphics_transition.gd").new()
 var classic_materials = {}
 var shadow_material: ShaderMaterial
 var fire_frames: Array[Texture2D] = []
@@ -135,6 +138,12 @@ func _ready():
 	add_child(shadows)
 	shadows.setup([meshes.dice,meshes.coin],dice_materials + [materials.coin,materials.table,wax],
 		materials.table,$Table/MeshInstance3D.global_transform)
+	# Keep ordinary gameplay opaque. Only the short exit transition needs blending.
+	for source in dice_materials + [materials.coin]:
+		var faded = source.duplicate()
+		faded.shader = preload("res://shaders/piece_fade.gdshader")
+		fade_materials[source] = faded
+		shadows.receivers.append(faded)
 	config.load("user://settings.cfg")
 	lang = str(config.get_value("game","language",lang))
 	if lang not in ["ru","en"]: lang = "en"
@@ -152,7 +161,9 @@ func _ready():
 	$Interface.add_child(options)
 	options.setup(self)
 	sync_music()
-	set_classic(config.get_value("game","classic",false))
+	set_classic(true)
+	transition.setup(self)
+	if not config.get_value("game","classic",false): set_classic(false)
 	for i in 5: spare_dice.append(build_die())
 	# Both players share a total of 40 coins.
 	for i in 40: spare_coins.append(build_coin())
@@ -218,41 +229,46 @@ func toggle_music():
 	save_settings()
 
 func set_classic(enabled: bool):
+	if transition.active: transition.stop()
 	classic = enabled
-	if classic and travelling:
+	apply_style(enabled)
+
+func apply_style(enabled: bool):
+	render_classic = enabled
+	if render_classic and travelling:
 		update_travel(travel_duration)
-	if classic and fire_frames.is_empty():
+	if render_classic and fire_frames.is_empty():
 		for i in range(1,26):
 			fire_frames.append(tex("fire1_%02d.png"%i))
-	var style = classic_materials if classic else materials
-	$Table/MeshInstance3D.mesh = preload("res://models/table.obj") if classic else preload("res://models/table_hd.res")
+	var style = classic_materials if render_classic else materials
+	$Table/MeshInstance3D.mesh = preload("res://models/table.obj") if render_classic else preload("res://models/table_hd.res")
 	$Table/MeshInstance3D.material_override = style.table
-	$Candle/MeshInstance3D.mesh = preload("res://models/candle.obj") if classic else preload("res://models/candle_modern.obj")
+	$Candle/MeshInstance3D.mesh = preload("res://models/candle.obj") if render_classic else preload("res://models/candle_modern.obj")
 	$Candle/MeshInstance3D.material_override = style.candle
-	$Candle/MeshInstance3D.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if classic else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	$Candle/MeshInstance3D.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if render_classic else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	for body in dice + coins:
 		if not body.is_inside_tree(): continue
 		if body.has_node("Surface"):
 			var surface = body.get_node("Surface")
 			if body in dice:
-				surface.material_override = style.dice if classic else dice_materials[body.get_meta("slot")]
+				surface.material_override = style.dice if render_classic else dice_materials[body.get_meta("slot")]
 			else:
 				surface.material_override = style.coin
-			body.get_node("Contact").visible = not classic
-	camera.environment = classic_environment if classic else null
-	$Interface/Vignette.visible = not classic
-	$WindowLight.visible = not classic
-	shadows.sync(dice,coins,not classic)
-	flame.position.y = 4.35 if classic else hd_flame_height
-	candle_light = $ClassicLight if classic else $CandleLight
+			body.get_node("Contact").visible = not render_classic
+	camera.environment = classic_environment if render_classic else null
+	$Interface/Vignette.visible = not render_classic
+	$WindowLight.visible = not render_classic
+	shadows.sync(dice,coins,not render_classic)
+	flame.position.y = 4.35 if render_classic else hd_flame_height
+	candle_light = $ClassicLight if render_classic else $CandleLight
 	candle_light.position = flame.position
 	update_candle()
 
 func update_candle():
-	$Flame/ClassicFire.visible = classic
-	$Flame/Fire.visible = not classic
-	$Flame/Halo.visible = not classic
-	if classic:
+	$Flame/ClassicFire.visible = render_classic
+	$Flame/Fire.visible = not render_classic
+	$Flame/Halo.visible = not render_classic
+	if render_classic:
 		flame_level = 0.0 if dark else 1.0
 		flame.visible = not dark
 		$Flame/ClassicFire.texture = fire_frames[int(clock*13)%25]
@@ -260,14 +276,14 @@ func update_candle():
 		$CandleLight.visible = false
 	else:
 		update_flame(0.0,true)
-	if classic:
+	if render_classic:
 		set_contact_level(flame_level)
-	$ClassicLight.visible = not dark and classic
-	shadow_material.set_shader_parameter("source_position",candle_light.position)
-	$Candle/MeshInstance3D/Projection.visible = classic and not dark
+	$ClassicLight.visible = not dark and render_classic
+	if render_classic: shadow_material.set_shader_parameter("source_position",candle_light.position)
+	$Candle/MeshInstance3D/Projection.visible = render_classic and not dark
 	for body in dice + coins:
 		if body.has_node("Surface"):
-			body.get_node("Surface/Projection").visible = classic and not dark
+			body.get_node("Surface/Projection").visible = render_classic and not dark
 
 func material(kind: String, gloss: float, metal: float, relief: float) -> ShaderMaterial:
 	var m = ShaderMaterial.new()
@@ -290,6 +306,8 @@ func add_contact(body: Node3D, rest_height: float, radius: float, die := false):
 	if not contacts.has(key):
 		var mat = ShaderMaterial.new()
 		mat.shader = preload("res://shaders/contact.gdshader")
+		# Contact shadows must stay behind translucent pieces during menu travel.
+		mat.render_priority = -1
 		mat.set_shader_parameter("rest_height",rest_height)
 		mat.set_shader_parameter("radius",radius)
 		mat.set_shader_parameter("die",die)
@@ -300,7 +318,7 @@ func add_contact(body: Node3D, rest_height: float, radius: float, die := false):
 		contacts[key] = quad
 	var shade = MeshInstance3D.new()
 	shade.name = "Contact"
-	shade.visible = not classic
+	shade.visible = not render_classic
 	shade.mesh = contacts[key]
 	shade.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	shade.extra_cull_margin = 7.0
@@ -313,14 +331,14 @@ func add_projection(surface: MeshInstance3D):
 	shadow.material_override = shadow_material
 	shadow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	shadow.extra_cull_margin = 24.0
-	shadow.visible = classic and not dark
+	shadow.visible = render_classic and not dark
 	surface.add_child(shadow)
 
 func visual(parent: Node3D, kind: String, size: Vector3 = Vector3.ONE):
 	var v = shadows.make_surface(parent)
 	v.name = "Surface"
 	v.mesh = meshes[kind]
-	v.material_override = classic_materials[kind] if classic else materials[kind]
+	v.material_override = classic_materials[kind] if render_classic else materials[kind]
 	parent.add_child(v)
 	v.scale = size
 	add_projection(v)
@@ -389,11 +407,17 @@ func update_travel(delta: float):
 		position_camera()
 	# Exchange the controls only while both screens are fully transparent.
 	ui.modulate.a = smoothstep(0.10,0.90,absf(travel*2.0-1.0))
+	if fading_pieces:
+		if travel <= 0.55:
+			clear_exit_pieces()
+		else:
+			set_piece_opacity(ui.modulate.a)
 	if not travelling:
 		ui.mouse_behavior_recursive = Control.MOUSE_BEHAVIOR_INHERITED
 		ui.focus_behavior_recursive = Control.FOCUS_BEHAVIOR_INHERITED
 
 func begin_travel():
+	if transition.active: finish_graphics_transition()
 	if classic: return
 	if not travelling:
 		var table_angle = atan2(table_offset.z,table_offset.x)
@@ -447,36 +471,37 @@ func update_flame(delta: float, force := false):
 func _process(delta):
 	if warming_up: return
 	clock += delta
-	if not classic: shadows.tick(dice,coins)
-	# The classic 25-frame sprite loop plays at 13 frames per second.
-	var frame = int(clock*13)%25
-	if classic and candle_light.visible:
-		flicker_elapsed += delta
-	# Step the jitter clock once every three sprite frames, including missed ticks.
-	while flicker_elapsed >= FLICKER_INTERVAL:
-		flicker_elapsed -= FLICKER_INTERVAL
-		candle_light.position = flame.position + Vector3(light_offset(),light_offset(),light_offset())
-		shadow_material.set_shader_parameter("source_position",candle_light.position)
+	if not render_classic: shadows.tick(dice,coins)
 	# The pool loses heat before it starts to set. Relighting reverses the same curve.
 	wax_heat = move_toward(wax_heat,0.0 if dark else 1.0,delta/COOL_SECONDS if dark else delta*1.5)
 	melt = 0.1*wax_heat + 0.9*smoothstep(0.0,SET_SECONDS/COOL_SECONDS,wax_heat)
 	wick_heat = move_toward(wick_heat,0.0 if dark else 1.0,delta/EMBER_SECONDS if dark else delta*3.0)
-	if classic:
-		$Flame/ClassicFire.texture = fire_frames[frame]
-		candle_light.light_energy = 3.8+0.12*sin(clock*17)+0.07*sin(clock*31)
-	else:
-		update_flame(delta)
+	if not render_classic: update_flame(delta)
 	if travelling:
 		update_travel(delta)
 	elif state == "menu":
 		orbit = wrapf(orbit+delta*0.1,0.1-PI,0.1+PI)
 		update_menu_camera()
+	if transition.active:
+		if transition.advance(delta): finish_graphics_transition()
+	elif render_classic:
+		animate_classic(delta,candle_light,$Flame/ClassicFire,shadow_material,flame.position)
 
-	if classic:
-		# Keep the sprite just in front of the wick as in RenderFlame.
-		var toward_camera = camera.position - flame.position
-		toward_camera.y = 0.0
-		$Flame/ClassicFire.position = toward_camera.normalized() * 0.1
+func classic_clock() -> float:
+	return clock
+
+func animate_classic(delta: float, light, sprite, projection, origin: Vector3):
+	if light.visible: flicker_elapsed += delta
+	while flicker_elapsed >= FLICKER_INTERVAL:
+		flicker_elapsed -= FLICKER_INTERVAL
+		light.position = origin + Vector3(light_offset(),light_offset(),light_offset())
+	projection.set_shader_parameter("source_position",light.position)
+	var t = classic_clock()
+	sprite.texture = fire_frames[int(t*13)%25]
+	light.light_energy = 3.8+0.12*sin(t*17)+0.07*sin(t*31)
+	var toward = camera.position - origin
+	toward.y = 0.0
+	sprite.global_position = origin + toward.normalized()*0.1
 
 # Touch also moves Godot's emulated mouse, which stays at the last tap.
 # Keep press feedback, but only restore hover on real mouse input.
@@ -620,8 +645,8 @@ func recycle(body: RigidBody3D, pool: Array):
 
 func activate(body: RigidBody3D, mat: Material):
 	body.get_node("Surface").material_override = mat
-	body.get_node("Surface/Projection").visible = classic and not dark
-	body.get_node("Contact").visible = not classic
+	body.get_node("Surface/Projection").visible = render_classic and not dark
+	body.get_node("Contact").visible = not render_classic
 	add_child(body)
 	body.reset_physics_interpolation()
 	shadows.invalidate()
@@ -636,14 +661,43 @@ func clear_bodies(list: Array):
 	for b in list:
 		if is_instance_valid(b): recycle(b,spare_dice if is_same(list,dice) else spare_coins)
 	list.clear()
+
+var fade_materials := {}
+var fading_pieces := false
+
+func set_piece_opacity(opacity: float):
+	for mat in fade_materials.values():
+		mat.set_shader_parameter("piece_opacity",opacity)
+	for quad in contacts.values():
+		quad.material.set_shader_parameter("piece_opacity",opacity)
+	materials.table.set_shader_parameter("piece_opacity",opacity)
+	wax.set_shader_parameter("piece_opacity",opacity)
+
+func clear_exit_pieces():
+	clear_bodies(dice)
+	clear_bodies(coins)
+	if fading_pieces:
+		shadows.sync([],[],false)
+		set_piece_opacity(1.0)
+		fading_pieces = false
+
 func menu():
 	if state != "menu": begin_travel()
 	generation += 1
 	state = "menu"
 	rolling_who = -1
 	rolling_indices.clear()
-	clear_bodies(dice)
-	clear_bodies(coins)
+	if travelling and not render_classic and not fading_pieces:
+		# Reclaim coins that have not appeared yet before fading the visible ones.
+		for coin in pending_drops.keys():
+			coins.erase(coin)
+			recycle(coin,spare_coins)
+		for body in dice + coins:
+			if not body.is_inside_tree(): continue
+			var surface = body.get_node("Surface")
+			surface.material_override = fade_materials[surface.material_override]
+			fading_pieces = true
+	if not fading_pieces: clear_exit_pieces()
 	next_drop = clock
 	refresh()
 func new_game():
@@ -653,8 +707,7 @@ func new_game():
 	bets = [0,0]
 	next_round()
 func next_round():
-	clear_bodies(dice)
-	clear_bodies(coins)
+	clear_exit_pieces()
 	next_drop = clock
 	hands = [[],[]]
 	die_ids = [range(5),range(5,10)]
@@ -710,7 +763,7 @@ func make_die(pos: Vector3, slot: int = 0) -> RigidBody3D:
 	b.collision_mask = 3 | SIDE_WALL
 	b.transform = Transform3D(Basis.IDENTITY,pos)
 	b.set_meta("slot",slot)
-	activate(b,classic_materials.dice if classic else dice_materials[slot])
+	activate(b,classic_materials.dice if render_classic else dice_materials[slot])
 	return b
 
 func make_coin_shape() -> ConvexPolygonShape3D:
@@ -761,7 +814,7 @@ func drop_coin(coin: Coin):
 	coin.edge_time = 0.0
 	coin.can_sleep = true
 	coin.gravity_scale = GRAVITY_SCALE
-	activate(coin,classic_materials.coin if classic else materials.coin)
+	activate(coin,classic_materials.coin if render_classic else materials.coin)
 
 func add_coin():
 	var coin = build_coin() if spare_coins.is_empty() else spare_coins.pop_back()
@@ -790,6 +843,7 @@ func bet():
 		if not showing_menu and controls.has("Money0"):
 			GameText.fit_caption(controls.Money0,GameText.count_text(money[0]),controls.Money0.size,12)
 			GameText.fit_caption(controls.Bet0,GameText.count_text(bets[0]),controls.Bet0.size,12)
+		if transition.active: transition.sync_hud()
 func swap(i: int):
 	if state != "swap": return
 	var was_selected = i in selected
@@ -801,7 +855,7 @@ func swap(i: int):
 	elif money[0]>0:
 		selected.append(i)
 		pay(0,1)
-	if not classic and was_selected != (i in selected) and not lifts.has(i):
+	if not render_classic and was_selected != (i in selected) and not lifts.has(i):
 		lifts[i] = float(was_selected)
 	refresh()
 func top_value(b: RigidBody3D) -> int:
@@ -1022,7 +1076,7 @@ func picture(key: String, texture: Texture2D, p: Vector2, s: Vector2):
 	return t
 func image_button(key: String, file: String, p: Vector2, s: Vector2, action: Callable, locked: bool=false, hover: String="", lockfile: String=""):
 	var t = texture_button(key,tex(file),p,s,action,locked)
-	if key == "Exit": t.material = null if classic else preload("res://assets/hd_controls.tres")
+	if key == "Exit": t.material = null if render_classic else preload("res://assets/hd_controls.tres")
 	if hover != "":
 		t.texture_pressed = tex(hover)
 		apply_pointer_mode(t)
@@ -1096,10 +1150,10 @@ func hand_button(value: int, who: int, index: int, panel: Rect2, locked: bool, m
 	var center = panel.position + panel.size * Vector2(SLOT_X[index]/256.0,0.5)
 	var size = Vector2.ONE * (roundf(panel.size.y*0.75) + 2.0)
 	var face = die_faces.faces[die_ids[who][index]*6+value-1]
-	if classic:
+	if render_classic:
 		face = classic_face(value,marked)
 	var button = texture_button("Hand%dSlot%d" % [who,index],face,center-size*0.5,size,swap.bind(index),locked)
-	button.material = hand_material if classic else die_faces.icons
+	button.material = hand_material if render_classic else die_faces.icons
 	button.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	if lift_tweens.has(button):
 		lift_tweens[button].kill()
@@ -1108,7 +1162,7 @@ func hand_button(value: int, who: int, index: int, panel: Rect2, locked: bool, m
 		button.get_node("RaisedFace").hide()
 		button.get_node("CastShadow").hide()
 		button.self_modulate.a = 1.0
-	if not classic and not locked and (marked or index in lifts):
+	if not render_classic and not locked and (marked or index in lifts):
 		raised_face(button,index,marked)
 	return button
 
@@ -1173,8 +1227,23 @@ func raised_face(button: TextureButton, index: int, marked: bool):
 			shadow.hide())
 
 func toggle_graphics():
-	set_classic(not classic)
+	if travelling or warming_up: return
+	classic = not classic
 	save_settings()
+	if not transition.active:
+		transition.begin(render_classic)
+		if render_classic: apply_style(false)
+	refresh()
+	transition.sync_view(0.0)
+
+func finish_graphics_transition():
+	transition.stop()
+	if classic:
+		var elapsed = flicker_elapsed
+		apply_style(true)
+		flicker_elapsed = elapsed
+		candle_light.position = transition.light.position
+		animate_classic(0.0,candle_light,$Flame/ClassicFire,shadow_material,flame.position)
 	refresh()
 
 func toolbar(width: float, side: float):
@@ -1213,6 +1282,10 @@ func layout_table(view: Vector2):
 	table_offset = eye-table_focus
 
 func refresh():
+	refresh_layout()
+	if transition.active: transition.sync_hud()
+
+func refresh_layout():
 	if not is_instance_valid(ui): return
 	if not travelling:
 		travel = 0.0 if state == "menu" else 1.0
@@ -1221,7 +1294,7 @@ func refresh():
 	if travelling and (travel < 0.5) != (state == "menu"):
 		return
 	showing_menu = state == "menu"
-	if state != "swap" or classic: lifts.clear()
+	if state != "swap" or render_classic: lifts.clear()
 	if showing_menu != menu_visible:
 		menu_visible = showing_menu
 		for item in menu_controls: item.visible = showing_menu
@@ -1255,19 +1328,19 @@ func refresh():
 		var y = v.y-96*k if who==0 else 0.0
 		var panel = Rect2(Vector2(0,y),Vector2(432,96)*k)
 		# The HD atlas margins align its plank seams inside the classic frame.
-		var box = tex("box_texture_1.png") if classic else preload("res://assets/box_texture_hd.tres")
+		var box = tex("box_texture_1.png") if render_classic else preload("res://assets/box_texture_hd.tres")
 		var backing = picture("backing"+str(who),box,panel.position,panel.size)
-		backing.material = null if classic else die_faces.backing
+		backing.material = null if render_classic else die_faces.backing
 		for i in 5:
 			var value = hands[who][i] if i < hands[who].size() else 0
 			var marked = who==0 and i in selected and state=="swap"
 			var slot = hand_button(maxi(1,value),who,i,panel,who!=0 or state!="swap",marked)
 			slot.visible = value > 0 and not (who == rolling_who and i in rolling_indices)
 		var frame = picture("frame"+str(who),tex("frame_texture_1.png"),panel.position,panel.size)
-		frame.material = null if classic else die_faces.frame
-		var balance_icon = picture("balance_icon"+str(who),tex("coin_texture_1.png") if classic else die_faces.coin,Vector2(440*k,y+8*k),Vector2(32,32)*k)
-		var bet_icon = picture("bet_icon"+str(who),tex("rate.png") if classic else die_faces.pile,Vector2(436*k,y+46*k),Vector2(40,40)*k)
-		if classic:
+		frame.material = null if render_classic else die_faces.frame
+		var balance_icon = picture("balance_icon"+str(who),tex("coin_texture_1.png") if render_classic else die_faces.coin,Vector2(440*k,y+8*k),Vector2(32,32)*k)
+		var bet_icon = picture("bet_icon"+str(who),tex("rate.png") if render_classic else die_faces.pile,Vector2(436*k,y+46*k),Vector2(40,40)*k)
+		if render_classic:
 			for icon in [balance_icon,bet_icon]:
 				icon.texture_filter = CanvasItem.TEXTURE_FILTER_PARENT_NODE
 				icon.material = null
@@ -1290,8 +1363,8 @@ func refresh():
 		var inset = (v.x-2*maxf(side,128*actions))/4.0
 		var s = Vector2(4,3)*minf(minf(v.x/4.0,(v.y-256*actions)/3.0),maxf(vertical,inset))
 		var p = (v-s)/2
-		var scroll = image_button("ResultScroll","final_texture_1.png" if classic else "final_texture_hd.png",p,s,throw_pressed)
-		scroll.material = null if classic else die_faces.backing
+		var scroll = image_button("ResultScroll","final_texture_1.png" if render_classic else "final_texture_hd.png",p,s,throw_pressed)
+		scroll.material = null if render_classic else die_faces.backing
 		text_label("ResultTitle",GameText.RESULTS[lang][result_index],p+Vector2(s.x*0.19,s.y*0.24),Vector2(s.x*0.62,s.y*0.16))
 		text_label("ResultFirst",GameText.COMBOS[lang][result_combos[0]],p+Vector2(s.x*0.2,s.y*0.41),Vector2(s.x*0.6,s.y*0.065))
 		text_label("ResultVs","vs",p+Vector2(s.x*0.4,s.y*0.48),Vector2(s.x*0.2,s.y*0.055))
