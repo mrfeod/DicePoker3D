@@ -2,6 +2,8 @@
 
 [![Play in browser](https://img.shields.io/badge/%E2%96%B6_Play_in_browser-965126?style=flat-square)](https://mrfeod.github.io/DicePoker3D/)
 
+<img width="854" height="480" alt="Dice Poker 3D gameplay in Classic and HD" src="media/gameplay.webp" />
+
 A friend and I made Dice Poker 3D in 2012 as a university course project. It’s a game of dice poker against the computer. A candle burns on a wooden table, coins fall into a pile, and the result of each roll depends on which faces are showing when the dice come to rest.
 
 This is a Godot port, made for old times’ sake. [The original source code is here](original_src/).
