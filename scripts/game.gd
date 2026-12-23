@@ -79,6 +79,10 @@ func linear_light(color: Color, energy: float) -> Vector3:
 	return Vector3(linear.r,linear.g,linear.b)*energy
 
 func _ready():
+	if not OS.has_feature("mobile") and DisplayServer.get_name() != "headless":
+		var hook = preload("res://assets/hook.png")
+		for shape in [Input.CURSOR_ARROW, Input.CURSOR_POINTING_HAND]:
+			Input.set_custom_mouse_cursor(hook, shape, Vector2(1, 5))
 	hand_material.shader = preload("res://scripts/hand_face.gdshader")
 	for key in ["dice","coin"]:
 		meshes[key] = load("res://models/"+key+".obj")
