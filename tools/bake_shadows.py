@@ -10,18 +10,24 @@ from mathutils.bvhtree import BVHTree
 
 ASSETS = Path(__file__).resolve().parents[1]/"assets"
 SIZE = 512
-# Use the luminous center 0.2 above the wick for the rim silhouette.
-source = Vector((4.935,4.28,-0.57))
+HD_WICK_XZ = (4.935,-0.57)
 sun = Vector((math.sin(-0.65)*math.cos(0.73), math.sin(0.73), math.cos(0.65)*math.cos(0.73)))
 c,s = math.cos(0.872665),math.sin(0.872665)
-verts, faces = [], []
-for line in (ASSETS.parent/'models/candle_modern.obj').read_text().splitlines():
-    if line.startswith('v '):
-        x,y,z = map(float,line.split()[1:])
-        verts.append((5+4*(c*x+s*z),2+4*y,-0.5+4*(c*z-s*x)))
-    elif line.startswith('f '):
-        faces.append([int(i.split('/')[0])-1 for i in line.split()[1:]])
-tree = BVHTree.FromPolygons(verts,faces,all_triangles=True)
+
+def candle_tree(name, scale):
+    verts, faces = [], []
+    for line in (ASSETS.parent/'models'/name).read_text().splitlines():
+        if line.startswith('v '):
+            x,y,z = map(float,line.split()[1:])
+            verts.append((5+scale*(c*x+s*z),2+scale*y,-0.5+scale*(c*z-s*x)))
+        elif line.startswith('f '):
+            faces.append([int(i.split('/')[0])-1 for i in line.split()[1:]])
+    return BVHTree.FromPolygons(verts,faces,all_triangles=True)
+
+tree = candle_tree('candle_modern.obj',4.0)
+# Match the Classic stencil silhouette and lamp, keeping HD penumbra filtering.
+rim = candle_tree('candle.obj',3.9)
+projection = Vector((5.0,4.35,-0.5))
 
 def save(name, data):
     img = bpy.data.images.new(name,data.shape[1],data.shape[0],alpha=True)
@@ -43,7 +49,7 @@ for row in range(SIZE):
         if hit is not None:
             maps[row,col,0] = max(0.01,hit.y/4.28)
         ray = Vector(((u-0.5)*6,-1,(v-0.5)*6))
-        hit = tree.ray_cast(source,ray.normalized())[0]
+        hit = rim.ray_cast(projection,ray.normalized())[0]
         if hit is not None:
             maps[row,col,1] = max(0.01,hit.y/4.28)
 for i,width in enumerate([5,3]):
@@ -62,7 +68,7 @@ save('candle_depth.png',maps)
 # Match the 40-unit board repeat, covering x,z = [-20,20].
 n = 1024
 z,x = (np.mgrid[:n,:n]+0.5)*40/n-20
-r = np.hypot(x-source.x,z-source.z)
+r = np.hypot(x-HD_WICK_XZ[0],z-HD_WICK_XZ[1])
 d = 0.76*x-0.65*z+3.2
 def smooth(a,b,t):
     t = np.clip((t-a)/(b-a),0,1)
