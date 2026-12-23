@@ -94,7 +94,7 @@ func show_cover(game):
 		cover.add_child(title)
 		title.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	fuse = Fuse.new()
-	for i in range(1,26): fuse.frames.append(game.tex("fire1_%02d.png" % i))
+	fuse.frames = game.candle.fire_frames
 	cover.add_child(fuse)
 	fuse.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
@@ -115,8 +115,8 @@ func prepare(game):
 	# Draw both graphics modes. Loading a shader alone does not compile its
 	# light, shadow and canvas variants on a Compatibility renderer.
 	var original = game.classic
-	game.state = "swap"
-	game.hands = [[1],[]]
+	game.state = game.State.SWAP
+	game.players[0].hand = [1]
 	for classic in [not original,original]:
 		game.set_classic(classic)
 		game.refresh()
@@ -124,18 +124,18 @@ func prepare(game):
 		await RenderingServer.frame_post_draw
 		# Each HD marble pattern has its own material buffer.
 		var dice := []
-		for i in (1 if classic else game.dice_materials.size()):
+		for i in (1 if classic else game.art.dice_materials.size()):
 			var die = preview_piece(game,"dice",Vector3(-5+i%5,0.5,2+i/5))
 			if not classic:
-				die.get_node("Surface").material_override = game.dice_materials[i]
+				die.surface.material_override = game.art.dice_materials[i]
 			dice.append(die)
-		var coin = preview_piece(game,"coin",Vector3(1,game.COIN_SIZE*0.05,3))
+		var coin = preview_piece(game,"coin",Vector3(1,game.physics.COIN_SIZE*0.05,3))
 		if not classic: game.shadows.sync(dice,[coin],true)
 		await RenderingServer.frame_post_draw
 		if not classic:
 			for body in dice + [coin]:
-				var surface = body.get_node("Surface")
-				surface.material_override = game.fade_materials[surface.material_override]
+				var surface = body.surface
+				surface.material_override = game.art.fade_materials[surface.material_override]
 			game.shadows.filter_table()
 			await RenderingServer.frame_post_draw
 			game.shadows.sync([],[],true)
@@ -143,8 +143,10 @@ func prepare(game):
 		for die in dice: die.free()
 
 	# Draw the result scroll once under the cover.
-	game.state = "result"
+	game.state = game.State.RESULT
 	game.refresh()
+	game.transition.prepare_hud()
+	game.transition.warm_pieces()
 	progress(0.60)
 	await RenderingServer.frame_post_draw
 
@@ -160,8 +162,8 @@ func prepare(game):
 			progress(0.65+0.30*i/pending.size())
 			await RenderingServer.frame_post_draw
 			start = Time.get_ticks_usec()
-	game.hands = [[],[]]
-	game.state = "menu"
+	game.players[0].hand.clear()
+	game.state = game.State.MENU
 	game.refresh()
 	# Compile the composite and allocate its viewport while the cover is up.
 	game.transition.begin(game.classic)
@@ -181,11 +183,11 @@ func prepare(game):
 
 # No collision shapes, random launches or changes to the real dice/coin lists.
 func preview_piece(game, kind: String, pos: Vector3) -> RigidBody3D:
-	var body = RigidBody3D.new()
+	var body = game.physics.Piece.new()
 	body.freeze = true
 	body.position = pos
 	add_child(body)
 	var die = kind == "dice"
-	game.visual(body,kind,Vector3.ONE if die else Vector3.ONE*game.COIN_SIZE)
-	game.add_contact(body,pos.y,1.03 if die else game.COIN_SIZE*0.76,die)
+	game.art.visual(body,kind,Vector3.ONE if die else Vector3.ONE*game.physics.COIN_SIZE)
+	game.art.add_contact(body,pos.y,1.03 if die else game.physics.COIN_SIZE*0.76,die)
 	return body

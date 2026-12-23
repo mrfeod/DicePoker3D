@@ -1,7 +1,7 @@
 shader_type spatial;
 render_mode cull_disabled;
 uniform float piece_opacity = 1.0;
-uniform float candle_time;
+global uniform float candle_time;
 #include "candle_shadow.gdshaderinc"
 #include "piece_shadow.gdshaderinc"
 #include "table_shadow_uv.gdshaderinc"
@@ -20,6 +20,8 @@ varying vec3 plume;
 varying float window_glint;
 varying float joint_depth;
 varying float contact;
+varying float fresnel;
+varying float polish;
 
 void vertex() {
 	plume = (VIEW_MATRIX*vec4(hd_flame.xyz,1.0)).xyz;
@@ -28,10 +30,13 @@ void vertex() {
 
 void fragment() {
 	// Refract the boards behind the rising hot air without a screen copy.
-	vec2 offset = VERTEX.xy*(plume.z/VERTEX.z)-plume.xy;
-	float air = hd_flame.w*(1.0-smoothstep(0.04,0.34,abs(offset.x))) *
-		smoothstep(0.28,0.56,offset.y)*(1.0-smoothstep(0.6,1.5,offset.y));
-	vec2 uv = UV + 0.00056*air*sin(offset.y*18.0-candle_time*8.0)*vec2(0.5,1.0);
+	vec2 uv = UV;
+	if (hd_flame.w > 0.0) {
+		vec2 offset = VERTEX.xy*(plume.z/VERTEX.z)-plume.xy;
+		float air = hd_flame.w*(1.0-smoothstep(0.04,0.34,abs(offset.x))) *
+			smoothstep(0.28,0.56,offset.y)*(1.0-smoothstep(0.6,1.5,offset.y));
+		if (air > 0.0) uv += 0.00056*air*sin(offset.y*18.0-candle_time*8.0)*vec2(0.5,1.0);
+	}
 	vec3 wood = texture(surface, uv, 1.45).rgb;
 	vec3 grain = texture(relief_map, uv, 0.8).rgb;
 	float rounded = UV2.y * (1.0-smoothstep(10.0,16.0,UV2.x));
@@ -54,6 +59,11 @@ void fragment() {
 	vec2 delta = (ray.zy - vec2(-0.31,0.55)) * vec2(7.5,4.0);
 	window_glint = exp(-dot(delta,delta)) * smoothstep(0.4,0.8,-ray.x);
 	ROUGHNESS = mix(0.72,0.32,max(worn,bevel)) + 0.14*bevel + 0.22*rounded + 0.23*joint_depth;
+	// View-dependent terms are identical for the window and candle.
+	float edge = 1.0 - max(dot(NORMAL,VIEW),0.0);
+	float edge2 = edge*edge;
+	fresnel = 0.035 + 0.48*edge2*edge2*edge;
+	polish = 1.0 - smoothstep(0.32,0.72,ROUGHNESS);
 	// Shade the wood itself so the contact shadow cannot slice through recessed wax.
 	vec4 baked = texture(board_light,world_point.xz/40.0+0.5);
 	falloff = baked.rg*vec2(1.28,2.0);
@@ -65,9 +75,9 @@ void fragment() {
 		pieces = piece_light(world_point,hd_flame.w);
 	}
 	pieces = mix(vec2(1.0),pieces,piece_opacity);
-	visibility_map = candle_visibility(world_point,hd_flame.xz)*pieces;
+	visibility_map = candle_visibility(world_point,hd_flame)*pieces;
 	contact = baked.b*mix(0.56,1.0,smoothstep(0.56,1.19,distance(world_point.xz,candle_base)));
-	ALBEDO = contact * wood * vec3(0.96,0.88,0.79) * (1.0 - joint_depth*0.94);
+	ALBEDO = contact * wood * (1.0 - joint_depth*0.94);
 	// Warm bounce from the translucent foot of the candle.
 	EMISSION = hd_flame.w * ALBEDO * vec3(0.52,0.24,0.075) * baked.a;
 }
@@ -76,14 +86,13 @@ void light() {
 	vec3 h = normalize(LIGHT+VIEW);
 	float nl = max(dot(NORMAL,LIGHT),0.0);
 	float nh = max(dot(NORMAL,h),0.0);
-	float nv = max(dot(NORMAL,VIEW),0.0);
-	float fresnel = 0.035 + 0.48*pow(1.0-nv,5.0);
 	float transmission = LIGHT_IS_DIRECTIONAL ? visibility_map.x : visibility_map.y;
 	float incident = ATTENUATION*transmission*(LIGHT_IS_DIRECTIONAL ? 1.0 : 2.25);
 	float visibility = incident*(LIGHT_IS_DIRECTIONAL ? falloff.x : falloff.y);
-	vec3 radiance = LIGHT_COLOR * visibility / PI;
+	// Keep the board hue near Classic while retaining colored reflections.
+	float intensity = dot(LIGHT_COLOR, vec3(0.2126,0.7152,0.0722));
+	vec3 radiance = mix(vec3(intensity),LIGHT_COLOR,0.28) * visibility / PI;
 	// Keep the flame reflection visible where diffuse light is softened.
-	float polish = 1.0 - smoothstep(0.32,0.72,ROUGHNESS);
 	float power = mix(18.0,86.0,polish);
 	float sheen = (power+2.0)*0.125*pow(nh,power) + 1.2*pow(nh,9.0);
 	float reflected = visibility;

@@ -63,8 +63,8 @@ func layout():
 	if not visible: return
 	music.set_pressed_no_signal(game.music_enabled)
 	var rows = 4 if game.show_fullscreen else 3
-	var tip = game.camera.unproject_position(game.MENU_FOCUS+Vector3.UP*0.78).y
-	var h = minf(tip/(rows+0.35),size.x/6.0)
+	var tip = game.camera.unproject_position(game.view.MENU_FOCUS+Vector3.UP*0.78).y
+	var h = minf(146.0,minf(tip/(rows+0.12),size.x/5.55))
 	var start = Vector2(size.x*0.5-2.7*h,(tip-rows*h)*0.5)
 	var row = Vector2(0,h)
 	var items = [music,fullscreen,back]

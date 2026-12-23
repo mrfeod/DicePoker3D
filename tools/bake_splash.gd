@@ -51,14 +51,13 @@ func bake():
 # Embed the classic animation so it is available before the game pack loads.
 func bake_fire():
 	var strip = Image.create(32*25,32,false,Image.FORMAT_RGBA8)
+	var atlas = Image.new()
+	if atlas.load_png_from_buffer(FileAccess.get_file_as_bytes("res://assets/classic_fire.png")) != OK:
+		return ERR_INVALID_DATA
+	atlas.convert(Image.FORMAT_RGBA8)
+	var sprites = preload("res://scripts/sprites.gd")
 	for i in 25:
-		var frame = Image.new()
-		if frame.load_png_from_buffer(FileAccess.get_file_as_bytes("res://assets/fire1_%02d.png" % (i+1))) != OK:
-			return ERR_INVALID_DATA
-		if not frame or frame.get_size() != Vector2i(32,32):
-			return ERR_INVALID_DATA
-		frame.convert(Image.FORMAT_RGBA8)
-		strip.blit_rect(frame,Rect2i(0,0,32,32),Vector2i(i*32,0))
+		strip.blit_rect(atlas,sprites.fire_region(i),Vector2i(i*32,0))
 	var path = "res://web/shell.html"
 	var html = FileAccess.get_file_as_string(path)
 	var marker = "data:image/png;base64,"

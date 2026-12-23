@@ -13,6 +13,14 @@ var table: ShaderMaterial
 var filtered: SubViewport
 var cached := false
 var dirty := true
+var fire_enabled := true
+var rebuild := false
+
+func set_fire(enabled: bool) -> void:
+	if enabled == fire_enabled: return
+	fire_enabled = enabled
+	rebuild = true
+	invalidate()
 var quiet_frames := 0
 var table_draws := 0
 
@@ -104,6 +112,7 @@ func sync(dice: Array, coins: Array, enabled: bool):
 	if enabled:
 		changed = update_batch(0,dice)
 		changed = update_batch(1,coins) or changed
+		rebuild = false
 	var present = enabled and (not poses[0].is_empty() or not poses[1].is_empty())
 	if changed or present != active:
 		quiet_frames = 0
@@ -121,29 +130,33 @@ func sync(dice: Array, coins: Array, enabled: bool):
 func update_batch(index: int, bodies: Array) -> bool:
 	var previous = poses[index]
 	var count = 0
-	var dirty = false
+	var batch = batches[index]
+	var stride := 2 if fire_enabled else 1
+	var resized = batch.instance_count < bodies.size()*stride
+	if resized:
+		# Reserve both light views even if the first throw is in moonlight.
+		batch.instance_count = maxi(20 if index == 0 else 80, bodies.size()*4)
+	var changed = resized or rebuild
+	if changed:
+		for i in batch.instance_count:
+			batch.set_instance_custom_data(i, Color(i % stride, 0, 0))
 	for body in bodies:
 		if not body.is_inside_tree(): continue
-		var surface = body.get_node_or_null("Surface")
-		if not surface: continue
-		var pose = surface.global_transform
+		var pose = body.surface.global_transform
+		if not resized and not rebuild and count < previous.size() and previous[count] == pose:
+			count += 1
+			continue
 		if count == previous.size():
 			previous.append(pose)
-			dirty = true
-		elif previous[count] != pose:
+		else:
 			previous[count] = pose
-			dirty = true
+		batch.set_instance_transform(stride*count, pose)
+		if fire_enabled: batch.set_instance_transform(stride*count+1, pose)
 		count += 1
-	if count == previous.size() and not dirty: return false
-	previous.resize(count)
-	var batch = batches[index]
-	if batch.instance_count < count*2:
-		# Two light views per piece. Reserve enough for the whole match
-		# during startup, so additional bets never resize the live buffer.
-		batch.instance_count = maxi(20 if index == 0 else 80,count*4)
-	batch.visible_instance_count = count*2
-	for i in count:
-		for light in 2:
-			batch.set_instance_transform(2*i+light,previous[i])
-			batch.set_instance_custom_data(2*i+light,Color(light,0,0))
-	return true
+		changed = true
+	if count != previous.size():
+		previous.resize(count)
+		changed = true
+	if batch.visible_instance_count != count*stride:
+		batch.visible_instance_count = count*stride
+	return changed

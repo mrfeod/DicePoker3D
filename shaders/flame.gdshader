@@ -1,6 +1,6 @@
 shader_type spatial;
 render_mode unshaded, blend_premul_alpha, cull_disabled, depth_draw_never, shadows_disabled, fog_disabled;
-uniform float candle_time;
+global uniform float candle_time;
 
 #include "res://shaders/flame_color.gdshaderinc"
 

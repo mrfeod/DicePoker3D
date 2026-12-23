@@ -11,7 +11,7 @@ uniform float flame_level = 1.0;
 void fragment() {
 	// The backing already contains the HD grain.
 	if (!backing) {
-		vec2 uv = vec2(UV.x, 0.5 + (UV.y - 0.5) * (300.0 / 1254.0));
+		vec2 uv = vec2(UV.x, 0.5 + (UV.y - 0.5) * (300.0 / 358.0));
 		vec3 grain = texture(wood, uv).rgb - texture(wood, uv, 1.5).rgb;
 		COLOR.rgb += grain * 0.6;
 	}

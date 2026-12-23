@@ -44,7 +44,7 @@ func bake():
 	var coins_only = "--coins-only" in OS.get_cmdline_user_args()
 	# Preserve the original metal renders when rebuilding only the dice.
 	var jobs = ["coin_lit","coin_unlit","pile_lit","pile_unlit"] if coins_only else ["dice"]
-	for mat in game.dice_materials + [game.materials.coin]:
+	for mat in game.art.dice_materials + [game.art.materials.coin]:
 		mat.set_shader_parameter("hand_bake",true)
 		mat.set_shader_parameter("window_scale",1.0)
 		mat.set_shader_parameter("window_dir",window_light.basis.z)
@@ -52,11 +52,12 @@ func bake():
 	if "--graphics-only" in OS.get_cmdline_user_args():
 		await bake_graphics_button()
 		jobs.clear()
+	var money = Image.create(TILE*2,TILE*2,false,Image.FORMAT_RGBA8)
 	for job in jobs:
 		var kind = job.get_slice("_",0)
 		var lit = not job.ends_with("_unlit")
 		candle.visible = lit
-		var path = Faces.ATLAS.resource_path if kind == "dice" else "res://assets/hud_"+job+".png"
+		var path = Faces.ATLAS.resource_path if kind == "dice" else Faces.MONEY.resource_path
 		var group = Node3D.new()
 		stage.add_child(group)
 		var size = Vector2i(TILE,TILE)
@@ -71,9 +72,13 @@ func bake():
 		var image = stage.get_texture().get_image()
 		image.convert(Image.FORMAT_RGBA8)
 		image.resize(size.x,size.y,Image.INTERPOLATE_LANCZOS)
+		group.free()
 		if kind != "dice":
 			match_silhouette(image,kind,lit)
-		group.free()
+			var offset = Vector2i(int(kind == "pile"), int(not lit)) * TILE
+			money.blit_rect(image,Rect2i(Vector2i.ZERO,size),offset)
+			if job != jobs.back(): continue
+			image = money
 		if image.save_png(path) != OK:
 			quit(1)
 			return
@@ -95,15 +100,15 @@ func arrange_dice(group):
 		var normal = Faces.NORMALS[i]
 		var up = Vector3.FORWARD if absf(normal.y)>0.5 else Vector3.UP
 		var die = model(group,"dice")
-		die.material_override = game.dice_materials[tile/6]
+		die.material_override = game.art.dice_materials[tile/6]
 		die.basis = Basis.looking_at(-normal,up).inverse()
 		var half = (Faces.GRID-1)*0.5
 		die.position = Vector3(tile%Faces.GRID-half,half-tile/Faces.GRID,0)*SPACING
 
 func model(group,kind):
 	var instance = MeshInstance3D.new()
-	instance.mesh = game.meshes[kind]
-	instance.material_override = game.materials[kind]
+	instance.mesh = game.art.meshes[kind]
+	instance.material_override = game.art.materials[kind]
 	group.add_child(instance)
 	return instance
 
@@ -139,7 +144,12 @@ func arrange_coins(group,pile):
 func match_silhouette(image: Image, kind: String, lit: bool):
 	var file = "coin_texture_1.png" if kind == "coin" else "rate.png"
 	var reference = Image.load_from_file("res://assets/"+file)
-	reference.resize(TILE,TILE,Image.INTERPOLATE_BILINEAR)
+	if kind != "coin":
+		var pile = reference
+		reference = Image.create(TILE,TILE,false,pile.get_format())
+		reference.blit_rect(pile,Rect2i(Vector2i.ZERO,pile.get_size()),Vector2i(0,24))
+	else:
+		reference.resize(TILE,TILE,Image.INTERPOLATE_BILINEAR)
 	for y in TILE:
 		for x in TILE:
 			var original = reference.get_pixel(x,y)
@@ -167,12 +177,13 @@ func bake_graphics_button():
 			candle.light_energy = 1.27
 			candle.light_color = Color(1.0,0.90,0.68)
 			window_light.light_energy = 0.84
-		die.material_override = game.classic_materials.dice if style == "classic" else game.dice_materials[0]
+		die.material_override = game.art.classic_materials.dice if style == "classic" else game.art.dice_materials[0]
 		stage.render_target_update_mode = SubViewport.UPDATE_ONCE
 		await RenderingServer.frame_post_draw
 		var image = stage.get_texture().get_image()
 		image.convert(Image.FORMAT_RGBA8)
 		image.resize(256,256,Image.INTERPOLATE_LANCZOS)
+		image = image.get_region(Rect2i(16,16,224,224))
 		if image.save_png("res://assets/graphics_"+style+".png") != OK:
 			quit(1)
 			return

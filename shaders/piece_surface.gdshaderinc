@@ -59,7 +59,7 @@ void fragment() {
 	vec3 world_normal = mat3(INV_VIEW_MATRIX)*NORMAL;
 	incoming = vec2(1.0);
 	if (!hand_bake) {
-		incoming = candle_visibility(world,hd_flame.xz)*piece_light(world+0.075*world_normal,hd_flame.w);
+		incoming = candle_visibility(world,hd_flame)*piece_light(world+0.075*world_normal,hd_flame.w);
 	}
 	vec3 p = local_pos;
 	vec3 a = abs(p);

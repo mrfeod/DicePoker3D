@@ -8,39 +8,28 @@ const DICE = 10
 const FACE_COUNT = DICE*6
 const ATLAS = preload("res://assets/hand_lit.png")
 var faces: Array[AtlasTexture] = []
-const coin = preload("res://assets/hud_coin_lit.png")
-const pile = preload("res://assets/hud_pile_lit.png")
-var coin_light = money_material(preload("res://assets/hud_coin_unlit.png"))
-var pile_light = money_material(preload("res://assets/hud_pile_unlit.png"))
+const Sprites = preload("res://scripts/sprites.gd")
+const MONEY = preload("res://assets/hud_money.png")
+var coin = Sprites.tile(MONEY, Rect2i(0, 0, TILE, TILE))
+var pile = Sprites.tile(MONEY, Rect2i(TILE, 0, TILE, TILE))
+var money_light = ShaderMaterial.new()
 var icons = ShaderMaterial.new()
 var frame = preload("res://assets/frame_texture_hd.tres").duplicate()
 var backing = frame.duplicate()
 var level := -1.0
 
-static func money_material(unlit: Texture2D) -> ShaderMaterial:
-	var mat = ShaderMaterial.new()
-	mat.shader = preload("res://shaders/hand_money.gdshader")
-	mat.set_shader_parameter("unlit",unlit)
-	return mat
-
 static func tile_origin(index: int) -> Vector2i:
 	return Vector2i(index%GRID,index/GRID)*TILE
 
-func tile_at(index: int) -> AtlasTexture:
-	var tile = AtlasTexture.new()
-	tile.atlas = ATLAS
-	tile.region = Rect2(tile_origin(index),Vector2.ONE*TILE)
-	tile.filter_clip = true
-	return tile
-
 func _init():
+	money_light.shader = preload("res://shaders/hand_money.gdshader")
 	backing.set_shader_parameter("backing",true)
 	icons.shader = preload("res://shaders/hand_icons.gdshader")
 	for i in FACE_COUNT:
-		faces.append(tile_at(i))
+		faces.append(Sprites.tile(ATLAS, Rect2i(tile_origin(i), Vector2i.ONE*TILE)))
 
 func set_light(value: float):
 	if value == level: return
 	level = value
-	for mat in [icons,frame,backing,coin_light,pile_light]:
+	for mat in [icons,frame,backing,money_light]:
 		mat.set_shader_parameter("flame_level",level)
