@@ -2,6 +2,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
+python3 tools/check_pack.py
 
 GODOT="${GODOT:-/Applications/Godot.app/Contents/MacOS/Godot}"
 OUTPUT="$PWD/build/web"
@@ -29,6 +30,7 @@ mkdir -p "$OUTPUT"
 # Build release
 "$GODOT" --headless --path "$PWD" \
     --export-release "Web" "$OUTPUT/index.html"
+python3 tools/check_pack.py "$OUTPUT/index.pck"
 
 # Godot re-encodes the splash on export. Keep the losslessly optimized PNG.
 cp assets/boot.png "$OUTPUT/index.png"
